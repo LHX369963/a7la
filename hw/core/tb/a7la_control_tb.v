@@ -6,9 +6,13 @@ wire rhr,rr,thv,tv,tl;reg thr=1,tr=1;wire[31:0]tip;wire[15:0]tdp,tsp,tlen;wire[7
 wire[3:0]pen,pstrobe;wire[127:0]periods,highs;wire stop;
 wire[31:0]crate,cdepth,cmask,ctvalue,ctmask,crindex;wire[2:0]ctmode;wire[7:0]cpre;wire carm;
 wire crreq;
-wire[31:0]crdata=32'h89abcdef+crindex;
+wire[31:0]crdata=dut.cap_encoding ?
+                   (crindex<3 ? 32'h11111111 : 32'h22222222) :
+                   32'h89abcdef+crindex;
 reg crvalid=0;reg[2:0]crdelay=0;
-reg[7:0] response[0:511];integer count=0,i;reg[511:0] request;reg[31:0] crc,got_crc;
+wire sready,sstart,sstop,sactive;
+reg sv=0;reg[31:0]sd=0;
+reg[7:0] response[0:2047];integer count=0,i;reg[511:0] request;reg[31:0] crc,got_crc;
 a7la_control dut(.clk(clk),.rst(rst),.rx_hdr_valid(rhv),.rx_hdr_ready(rhr),
  .rx_source_ip(rip),.rx_source_port(rsp),.rx_dest_port(rdp),.rx_udp_length(rlen),
  .rx_data(rd),.rx_valid(rv),.rx_ready(rr),.rx_last(rl),.rx_user(ru),
@@ -22,7 +26,10 @@ a7la_control dut(.clk(clk),.rst(rst),.rx_hdr_valid(rhv),.rx_hdr_ready(rhr),
  .cap_read_req(crreq),
  .cap_armed(1'b0),.cap_triggered(1'b0),.cap_done(1'b1),
  .cap_sample_count(32'd4),.cap_read_data(crdata),
- .cap_read_valid(crvalid),.stop_pulse(stop));
+ .cap_read_valid(crvalid),.stream_data(sd),.stream_valid(sv),
+ .stream_ready(sready),.stream_source_running(sactive),
+ .stream_start_pulse(sstart),
+ .stream_stop_pulse(sstop),.stream_active(sactive),.stop_pulse(stop));
 
 always @(posedge clk)begin
  crvalid<=0;
@@ -103,6 +110,84 @@ initial begin
     response[59]!=2 ||
     {response[60],response[61],response[62],response[63]}!=32'hf1cdab89 ||
     {response[64],response[65],response[66],response[67]}!=32'hf2cdab89)$fatal;
- $display("A7LA_CONTROL_TB_OK");$finish;
+
+ // Vector RLE is generated during deterministic finite readback.  Three
+ // identical samples followed by one different sample become two runs.
+ request=448'h41374c4101010000000000010000000b00200000000000180456a0ee00000000000f42400000000400000003000000000000000000320100;
+ send_request(56);validate_response(32,16'd32);
+ request=256'h41374c4101010000000000010000000c0021000000000000ccb78b9b00000000;
+ send_request(32);validate_response(36,16'd33);
+ if({response[32],response[33],response[34],response[35]}!=2)$fatal;
+ request=352'h41374c4101010000000000010000000d002200000000000cc9efe31600000000000000020000000000000000;
+ send_request(44);validate_response(76,16'd34);
+ if(response[52]!=1 || response[59]!=4 ||
+    {response[60],response[61],response[62],response[63]}!=32'h11111111 ||
+    {response[64],response[65],response[66],response[67]}!=32'h03000000 ||
+    {response[68],response[69],response[70],response[71]}!=32'h22222222 ||
+    {response[72],response[73],response[74],response[75]}!=32'h01000000)$fatal;
+
+ // Start a 20 MS/s raw Stream, fill one complete 336-sample data datagram and
+ // verify the unsolicited kind=DATA packet and its CRC.
+ request=448'h41374c4101010000000000010000000e002000000000001841a2deb30000000001312d0000000040ffffffff000000000000000000000000;
+ send_request(56);validate_response(32,16'd32);
+ request=256'h41374c4101010000000000010000000f0028000000000000e95fc77000000000;
+ send_request(32);validate_response(36,16'd40);
+ if({response[32],response[33],response[34],response[35]}!=3||!sactive)$fatal;
+ for(i=0;i<336;i=i+1)begin
+   while(!sready)@(negedge clk);
+   @(negedge clk);sd=32'ha000+i;sv=1;
+   @(posedge clk);
+   @(negedge clk);sv=0;
+ end
+ count=0;i=0;while(!thv&&i<2000)begin i=i+1;@(posedge clk);end
+ if(!thv)begin
+   $display("stream timeout state=%0d builder=%0d fill=%0d offset=%0d active=%0d valid=%0d ready=%b write=%0d send=%0d",
+            dut.state,dut.stream_builder_state,dut.stream_fill,
+            dut.stream_next_offset,dut.stream_active,dut.stream_valid,
+            dut.stream_full_ready,dut.stream_write_buffer,
+            dut.stream_send_buffer);
+   $fatal(1,"stream packet timeout");
+ end
+ begin: collect_stream
+   while(1)begin @(posedge clk);if(tv&&tr)begin
+     response[count]=td;count=count+1;if(tl)disable collect_stream;
+   end end
+ end
+ if(count!=1404 || response[5]!=4 ||
+    {response[16],response[17]}!=16'd40 ||
+    {response[32],response[33],response[34],response[35]}!=3 ||
+    {response[44],response[45],response[46],response[47]}!=20_000_000 ||
+    {response[58],response[59]}!=336 ||
+    {response[60],response[61],response[62],response[63]}!=32'h00a00000 ||
+    {response[1400],response[1401],response[1402],response[1403]}!=32'h4fa10000)
+   $fatal(1,"invalid stream data packet");
+ crc=32'hffffffff;
+ for(i=0;i<count;i=i+1)crc=crcbyte(crc,(i>=24&&i<=27)?0:response[i]);
+ got_crc={response[24],response[25],response[26],response[27]};
+ if(got_crc != ~crc)$fatal(1,"stream CRC");
+	 request=256'h41374c4101010000000000010000001000290000000000008177b63000000000;
+	 send_request(32);validate_response(32,16'd41);
+	 if(sactive)$fatal;
+	 // An exact 336-sample stop has no partial data.  It still emits a
+	 // zero-sample MORE=0 terminator at offset 336 with the next sequence.
+	 count=0;i=0;while(!thv&&i<2000)begin i=i+1;@(posedge clk);end
+	 if(!thv)$fatal(1,"stream terminator timeout");
+	 begin: collect_terminator
+	   while(1)begin @(posedge clk);if(tv&&tr)begin
+	     response[count]=td;count=count+1;if(tl)disable collect_terminator;
+	   end end
+	 end
+	 if(count!=60 || response[5]!=4 || response[7]!=0 ||
+	    {response[12],response[13],response[14],response[15]}!=1 ||
+	    {response[16],response[17]}!=16'd40 ||
+	    {response[32],response[33],response[34],response[35]}!=3 ||
+	    {response[40],response[41],response[42],response[43]}!=336 ||
+	    {response[56],response[57],response[58],response[59]}!=0)
+	   $fatal(1,"invalid stream terminator");
+	 crc=32'hffffffff;
+	 for(i=0;i<count;i=i+1)crc=crcbyte(crc,(i>=24&&i<=27)?0:response[i]);
+	 got_crc={response[24],response[25],response[26],response[27]};
+	 if(got_crc != ~crc)$fatal(1,"stream terminator CRC");
+	 $display("A7LA_CONTROL_TB_OK");$finish;
 end
 endmodule

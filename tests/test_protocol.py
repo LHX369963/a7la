@@ -24,6 +24,25 @@ class ProtocolTests(unittest.TestCase):
         cfg = CaptureConfig(100_000_000, 4096, 0xff, 1, 1, TriggerMode.RISING, 25, ENCODING_RLE32)
         self.assertEqual(CaptureConfig.decode(cfg.encode()), cfg)
         with self.assertRaises(ProtocolError): CaptureConfig(3, 1).encode()
+        with self.assertRaises(ProtocolError):
+            CaptureConfig(1_000_000, 1, encoding=2).encode()
+        malformed = bytearray(cfg.encode())
+        malformed[-2] = 2
+        with self.assertRaises(ProtocolError):
+            CaptureConfig.decode(malformed)
+
+    def test_data_block_validation(self):
+        raw = DataBlock(1, 0, 1_000_000, 3, ENCODING_RAW32, 1,
+                        b"\x01\x00\x00\x00")
+        self.assertEqual(DataBlock.decode(raw.encode()), raw)
+        with self.assertRaisesRegex(ProtocolError, "unknown"):
+            DataBlock(1, 0, 1, 1, 2, 0, b"").encode()
+        with self.assertRaisesRegex(ProtocolError, "zero-length"):
+            DataBlock(1, 0, 1, 1, ENCODING_RLE32, 1,
+                      b"\0" * 8).encode()
+        with self.assertRaisesRegex(ProtocolError, "sample count"):
+            DataBlock(1, 0, 1, 1, ENCODING_RLE32, 2,
+                      b"\x01\0\0\0\x01\0\0\0").encode()
 
     def test_pwm(self):
         cfg = PwmConfig(3, True, 100, 33)

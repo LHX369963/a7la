@@ -1,6 +1,8 @@
 `timescale 1ns / 1ps
 `default_nettype none
-module ethernet_top(
+module ethernet_top #(
+    parameter integer DEBUG_ILA = 0
+)(
     input wire clk_50mhz,
     input wire [31:0] la_in,
     output wire [3:0] pwm_out,
@@ -73,12 +75,12 @@ eth_echo_core #(.TARGET("XILINX")) core(
  .phy_tx_clk(ETH_TXCK), .phy_txd(ETH_TXD), .phy_tx_ctl(ETH_TXCTL),
  .phy_reset_n(ETH_nRST), .phy_int_n(1'b1), .phy_pme_n(1'b1),
  .uart_rxd(1'b1), .uart_txd());
-`ifdef A7LA_DEBUG_ILA
-ila_inputs ethernet_ila(
- .clk(clk125),
- .probe0(debug_bus),
- .probe1(rxd_delay)
-);
-`endif
+generate if(DEBUG_ILA) begin: debug
+    ila_inputs ethernet_ila(
+     .clk(clk125),
+     .probe0(debug_bus),
+     .probe1(rxd_delay)
+    );
+end endgenerate
 endmodule
 `default_nettype wire

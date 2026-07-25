@@ -123,7 +123,9 @@ class PwmConfig:
         channel, enabled, reserved, period, high = PWM_SET.unpack(payload)
         if reserved or enabled > 1:
             raise ProtocolError("invalid PWM payload fields")
-        return cls(channel, bool(enabled), period, high)
+        value = cls(channel, bool(enabled), period, high)
+        value.encode()
+        return value
 
 @dataclass(frozen=True, slots=True)
 class DeviceInfo:
@@ -211,6 +213,28 @@ class DataBlock:
     def encode(self) -> bytes:
         if self.encoding not in (ENCODING_RAW32, ENCODING_RLE32):
             raise ProtocolError("unknown sample encoding")
+        if not 0 <= self.capture_id <= 0xFFFFFFFF:
+            raise ProtocolError("invalid capture ID")
+        if not 0 <= self.sample_offset <= 0xFFFFFFFFFFFFFFFF:
+            raise ProtocolError("invalid sample offset")
+        if not 0 <= self.sample_rate <= 0xFFFFFFFF:
+            raise ProtocolError("invalid sample rate")
+        if not 0 <= self.channel_mask <= 0xFFFFFFFF:
+            raise ProtocolError("invalid channel mask")
+        if not 0 <= self.sample_count <= 0xFFFFFFFF:
+            raise ProtocolError("invalid sample count")
+        if self.encoding == ENCODING_RAW32 and len(self.data) != 4*self.sample_count:
+            raise ProtocolError("raw sample length mismatch")
+        if self.encoding == ENCODING_RLE32:
+            if len(self.data) % 8:
+                raise ProtocolError("RLE sample length mismatch")
+            decoded = 0
+            for _, count in struct.iter_unpack("<II", self.data):
+                if count == 0:
+                    raise ProtocolError("zero-length RLE run")
+                decoded += count
+            if decoded != self.sample_count:
+                raise ProtocolError("RLE sample count mismatch")
         return DATA_META.pack(self.capture_id, self.sample_offset,
                               self.sample_rate, self.channel_mask,
                               self.encoding, self.sample_count) + self.data
@@ -220,10 +244,7 @@ class DataBlock:
         if len(payload) < DATA_META.size: raise ProtocolError("truncated data metadata")
         fields = DATA_META.unpack_from(payload)
         block = cls(*fields, payload[DATA_META.size:])
-        if block.encoding == ENCODING_RAW32 and len(block.data) != 4*block.sample_count:
-            raise ProtocolError("raw sample length mismatch")
-        if block.encoding == ENCODING_RLE32 and len(block.data)%8:
-            raise ProtocolError("RLE sample length mismatch")
+        block.encode()
         return block
 
 class TriggerMode(IntEnum):
@@ -244,9 +265,22 @@ class CaptureConfig:
         if self.sample_rate not in (1_000_000,2_000_000,4_000_000,5_000_000,10_000_000,20_000_000,25_000_000,40_000_000,50_000_000,100_000_000,200_000_000):
             raise ProtocolError("unsupported sample rate")
         if not 1 <= self.depth <= 0xffffffff: raise ProtocolError("invalid capture depth")
+        for name, value in (
+            ("channel mask", self.channel_mask),
+            ("trigger value", self.trigger_value),
+            ("trigger mask", self.trigger_mask),
+        ):
+            if not 0 <= value <= 0xffffffff:
+                raise ProtocolError(f"invalid {name}")
+        try:
+            mode = TriggerMode(self.trigger_mode)
+        except ValueError as exc:
+            raise ProtocolError("invalid trigger mode") from exc
         if not 0 <= self.pretrigger_percent <= 100: raise ProtocolError("invalid pretrigger percentage")
+        if self.encoding not in (ENCODING_RAW32, ENCODING_RLE32):
+            raise ProtocolError("unknown sample encoding")
         return CAPTURE_CONFIG.pack(self.sample_rate,self.depth,self.channel_mask,
-            self.trigger_value,self.trigger_mask,int(self.trigger_mode),
+            self.trigger_value,self.trigger_mask,int(mode),
             self.pretrigger_percent,self.encoding,0)
 
     @classmethod
@@ -254,4 +288,9 @@ class CaptureConfig:
         if len(payload)!=CAPTURE_CONFIG.size:raise ProtocolError("invalid capture configuration")
         rate,depth,mask,value,tmask,mode,pre,enc,res=CAPTURE_CONFIG.unpack(payload)
         if res:raise ProtocolError("capture reserved byte is nonzero")
-        return cls(rate,depth,mask,value,tmask,TriggerMode(mode),pre,enc)
+        try:
+            result = cls(rate,depth,mask,value,tmask,TriggerMode(mode),pre,enc)
+        except ValueError as exc:
+            raise ProtocolError("invalid trigger mode") from exc
+        result.encode()
+        return result

@@ -5,7 +5,7 @@ from .protocol import (Command,PwmConfig,DeviceInfo,DeviceStatus,CaptureConfig,
                        TriggerMode,ENCODING_RAW32,ENCODING_RLE32)
 from .transport import UdpDevice
 from .capture import Capture
-from .device import finite_capture,stream_capture
+from .device import finite_capture,stream_capture_to_directory
 from .analysis import measure,search_edges,search_pattern,select
 from .export import csv_samples,csv_edges,vcd,sigrok
 from .decode import uart,spi,i2c
@@ -17,7 +17,8 @@ def parser():
  pwm=sub.add_parser('pwm');pwm.add_argument('channel',type=int,choices=range(1,5));pwm.add_argument('frequency',type=float);pwm.add_argument('duty',type=float);pwm.add_argument('--off',action='store_true')
  cap=sub.add_parser('capture');caps=cap.add_subparsers(dest='capture_action',required=True)
  for name in ('run','stream'):
-  cp=caps.add_parser(name);cp.add_argument('output');cp.add_argument('--rate',type=int,default=100_000_000)
+  cp=caps.add_parser(name);cp.add_argument('output')
+  cp.add_argument('--rate',type=int,default=20_000_000 if name=='stream' else 100_000_000)
   cp.add_argument('--samples',type=int,default=4096);cp.add_argument('--channels',default='all')
   cp.add_argument('--trigger',choices=[x.name.lower() for x in TriggerMode],default='immediate')
   cp.add_argument('--trigger-mask',type=lambda x:int(x,0),default=0xffffffff)
@@ -89,12 +90,27 @@ def main(argv=None):
   cfg=CaptureConfig(a.rate,a.samples,_channel_mask(a.channels),
       a.trigger_value,a.trigger_mask,TriggerMode[a.trigger.upper()],
       a.pretrigger,ENCODING_RLE32 if a.rle else ENCODING_RAW32)
+  if a.capture_action=='stream' and a.rle:
+   raise SystemExit('incremental Stream currently uses raw32; omit --rle')
+  if a.capture_action=='stream' and a.rate>20_000_000:
+   raise SystemExit('full-width Stream rate must be at most 20 MHz')
+  if a.capture_action=='stream' and a.seconds<=0:
+   raise SystemExit('stream duration must be greater than zero')
   with UdpDevice(a.host) as dev:
-   capture=(finite_capture(dev,cfg) if a.capture_action=='run' else
-            stream_capture(dev,cfg,a.seconds))
-  capture.save(a.output,a.overwrite)
-  print(json.dumps({'output':str(a.output),'samples':len(capture.samples),
-                    'complete':capture.complete,'dropped_packets':capture.dropped_packets},indent=2))
+   if a.capture_action=='run':
+    capture=finite_capture(dev,cfg)
+    capture.save(a.output,a.overwrite)
+    result={'output':str(a.output),'samples':len(capture.samples),
+            'complete':capture.complete,
+            'dropped_packets':capture.dropped_packets}
+   else:
+    capture=stream_capture_to_directory(
+        dev,cfg,a.seconds,a.output,a.overwrite)
+    result={'output':str(capture.path),'samples':capture.sample_count,
+            'complete':capture.complete,
+            'dropped_packets':capture.dropped_packets,
+            'interrupted':capture.interrupted}
+  print(json.dumps(result,indent=2))
  elif a.action=='session':_session(a.host)
  elif a.action=='measure':
   m=measure(Capture.load(a.capture),a.channel);print(json.dumps({'edges':m.edges,'rising':m.rising,'falling':m.falling,'frequency_hz':m.frequency,'duty':m.duty},indent=2))

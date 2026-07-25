@@ -64,13 +64,26 @@ module a7la_control #(
     input  wire [31:0]  cap_sample_count,
     input  wire [31:0]  cap_read_data,
     input  wire         cap_read_valid,
-    output reg         stop_pulse
+    input  wire [31:0]  stream_data,
+    input  wire         stream_valid,
+    output wire         stream_ready,
+    input  wire         stream_source_running,
+    output reg          stream_start_pulse,
+    output reg          stream_stop_pulse,
+    output reg          stream_active,
+    output reg          stop_pulse,
+    output wire [3:0]   debug_state,
+    output wire [2:0]   debug_stream_builder_state,
+    output wire [1:0]   debug_stream_full_ready,
+    output wire         debug_stream_block_ready
 );
 
 localparam [3:0] S_IDLE=0, S_RX=1, S_CHECK=2, S_APPLY=3,
                  S_CRC=4, S_HDR=5, S_TX=6, S_DROP=7, S_DRAIN=8,
-                 S_WAIT_READ=9;
+                 S_WAIT_READ=9, S_RLE=10, S_PATCH_CRC=11,
+                 S_CRC_WRITE=12;
 reg [3:0] state = S_IDLE;
+assign debug_state = state;
 
 reg [7:0] rx_mem [0:63];
 reg [6:0] rx_index = 0;
@@ -84,8 +97,14 @@ reg [15:0] command = 0, response_status = 0;
 reg [15:0] response_payload_len = 0;
 reg [31:0] response_crc = 0, crc_work = 32'hffffffff;
 reg [10:0] crc_index = 0, tx_index = 0;
+reg [7:0] crc_byte = 0;
 reg [7:0] tx_data_reg=0;
 reg tx_last_reg=0;
+reg [1:0] crc_patch_index=0;
+// The packet is materialized while its CRC is calculated.  Besides avoiding
+// recomputing the large payload mux, this keeps the one-byte-per-cycle UDP
+// transmit path timing-clean at 125 MHz.
+(* ram_style = "block" *) reg [7:0] tx_packet_mem [0:2047];
 
 reg [3:0] pwm_enable_reg = 0;
 reg [31:0] pwm_period [0:3];
@@ -95,12 +114,45 @@ reg [31:0] capture_id = 0;
 reg [63:0] read_offset = 0;
 reg [31:0] read_samples [0:63];
 reg [6:0] read_sample_pos=0,read_block_count=0;
+reg cap_encoding=0;
+reg [31:0] rle_values [0:63];
+reg [31:0] rle_counts [0:63];
+reg [31:0] rle_run_value=0,rle_run_length=0;
+reg [6:0] rle_scan_pos=0,rle_run_count=0,rle_encoded_runs=0;
+reg [31:0] stream_samples [0:335];
+reg [8:0] stream_fill=0;
+reg [8:0] stream_block_count=0;
+reg [63:0] stream_next_offset=0,stream_block_offset=0;
+reg [31:0] stream_packet_sequence=0;
+reg [31:0] stream_build_sequence=0;
+reg [31:0] stream_session=0,stream_dest_ip=0;
+reg [15:0] stream_dest_port=0;
+reg stream_block_ready=0,tx_is_stream=0,stream_more=0;
+reg stream_draining=0;
+reg [1:0] stream_full_ready=0;
+reg stream_write_buffer=0,stream_send_buffer=0;
+reg tx_stream_buffer=0,tx_from_stream_mem=0;
+(* ram_style = "block" *) reg [7:0] stream_packet_mem0 [0:2047];
+(* ram_style = "block" *) reg [7:0] stream_packet_mem1 [0:2047];
+
+localparam [2:0] SB_IDLE=0, SB_HEADER=1, SB_WAIT=2,
+                 SB_DATA=3, SB_PATCH=4;
+reg [2:0] stream_builder_state=SB_IDLE;
+assign debug_stream_builder_state = stream_builder_state;
+assign debug_stream_full_ready = stream_full_ready;
+assign debug_stream_block_ready = stream_block_ready;
+reg [5:0] stream_header_index=0;
+reg [1:0] stream_byte_index=0,stream_crc_patch_index=0;
+reg [31:0] stream_builder_crc=32'hffffffff;
+reg [31:0] stream_builder_sample=0,stream_final_crc=0;
 reg last_valid=0,duplicate_request=0;
 reg [31:0] last_source_ip=0,last_session=0,last_sequence=0;
 reg [15:0] last_source_port=0,last_command=0;
 reg capture_pending=0,capture_seen_active=0;
 wire [31:0] reported_status = status_flags |
-                              ((cap_armed||capture_pending) ? 32'h8 : 0) |
+                              ((cap_armed||capture_pending||stream_active||
+                                stream_draining) ?
+                               32'h8 : 0) |
                               ((cap_done&&!capture_pending) ? 32'h10 : 0);
 integer k;
 
@@ -166,6 +218,7 @@ function [7:0] response_byte;
     input [10:0] n;
     reg [31:0] period_value, high_value;
     reg [31:0] sample_value;
+    reg [31:0] run_value,run_length;
     begin
         period_value = pwm_period[selected_pwm];
         high_value = pwm_high[selected_pwm];
@@ -213,7 +266,7 @@ function [7:0] response_byte;
                   10:response_byte=high_value[15:8];   11:response_byte=high_value[7:0];
                    default:response_byte=0;
                  endcase
-             end else if (command==16'd33) begin
+             end else if (command==16'd33 || command==16'd40) begin
                  case (n-32)
                    0:response_byte=capture_id[31:24];1:response_byte=capture_id[23:16];
                    2:response_byte=capture_id[15:8];3:response_byte=capture_id[7:0];
@@ -221,6 +274,8 @@ function [7:0] response_byte;
                  endcase
              end else if (command==16'd34 || command==16'd35) begin
                  sample_value=n>=60 ? read_samples[(n-60)>>2] : 32'd0;
+                 run_value=n>=60 ? rle_values[(n-60)>>3] : 32'd0;
+                 run_length=n>=60 ? rle_counts[(n-60)>>3] : 32'd0;
                  case (n-32)
                    0:response_byte=capture_id[31:24];1:response_byte=capture_id[23:16];
                    2:response_byte=capture_id[15:8];3:response_byte=capture_id[7:0];
@@ -232,15 +287,29 @@ function [7:0] response_byte;
                   14:response_byte=cap_sample_rate[15:8];15:response_byte=cap_sample_rate[7:0];
                   16:response_byte=cap_channel_mask[31:24];17:response_byte=cap_channel_mask[23:16];
                   18:response_byte=cap_channel_mask[15:8];19:response_byte=cap_channel_mask[7:0];
-                  20,21,22,23:response_byte=0; // raw32 plus alignment
+                  20:response_byte={7'd0,cap_encoding};
+                  21,22,23:response_byte=0;
                   24,25,26:response_byte=0;
                   27:response_byte={1'b0,read_block_count};
-                  default:case((n-60)&3)
-                    0:response_byte=sample_value[7:0];
-                    1:response_byte=sample_value[15:8];
-                    2:response_byte=sample_value[23:16];
-                    default:response_byte=sample_value[31:24];
-                  endcase
+                  default:if(!cap_encoding)begin
+                    case((n-60)&3)
+                      0:response_byte=sample_value[7:0];
+                      1:response_byte=sample_value[15:8];
+                      2:response_byte=sample_value[23:16];
+                      default:response_byte=sample_value[31:24];
+                    endcase
+                  end else begin
+                    case((n-60)&7)
+                      0:response_byte=run_value[7:0];
+                      1:response_byte=run_value[15:8];
+                      2:response_byte=run_value[23:16];
+                      3:response_byte=run_value[31:24];
+                      4:response_byte=run_length[7:0];
+                      5:response_byte=run_length[15:8];
+                      6:response_byte=run_length[23:16];
+                      default:response_byte=run_length[31:24];
+                    endcase
+                  end
                  endcase
              end else response_byte=0;
          end
@@ -248,17 +317,165 @@ function [7:0] response_byte;
     end
 endfunction
 
+function [7:0] stream_byte;
+    input [10:0] n;
+    reg [31:0] sample_value;
+    begin
+        sample_value=n>=60 ? stream_samples[(n-60)>>2] : 32'd0;
+        case(n)
+          0:stream_byte=8'h41;1:stream_byte=8'h37;
+          2:stream_byte=8'h4c;3:stream_byte=8'h41;
+          4:stream_byte=8'h01;5:stream_byte=8'h04;
+          6:stream_byte=8'h00;7:stream_byte=stream_more ? 8'h04 : 8'h00;
+          8:stream_byte=stream_session[31:24];
+          9:stream_byte=stream_session[23:16];
+         10:stream_byte=stream_session[15:8];
+         11:stream_byte=stream_session[7:0];
+         12:stream_byte=stream_packet_sequence[31:24];
+         13:stream_byte=stream_packet_sequence[23:16];
+         14:stream_byte=stream_packet_sequence[15:8];
+         15:stream_byte=stream_packet_sequence[7:0];
+         16:stream_byte=0;17:stream_byte=8'd40;
+         18,19:stream_byte=0;
+         20:stream_byte=0;21:stream_byte=0;
+         22:stream_byte=response_payload_len[15:8];
+         23:stream_byte=response_payload_len[7:0];
+         24:stream_byte=response_crc[31:24];
+         25:stream_byte=response_crc[23:16];
+         26:stream_byte=response_crc[15:8];
+         27:stream_byte=response_crc[7:0];
+         28,29,30,31:stream_byte=0;
+         32:stream_byte=capture_id[31:24];33:stream_byte=capture_id[23:16];
+         34:stream_byte=capture_id[15:8];35:stream_byte=capture_id[7:0];
+         36:stream_byte=stream_block_offset[63:56];
+         37:stream_byte=stream_block_offset[55:48];
+         38:stream_byte=stream_block_offset[47:40];
+         39:stream_byte=stream_block_offset[39:32];
+         40:stream_byte=stream_block_offset[31:24];
+         41:stream_byte=stream_block_offset[23:16];
+         42:stream_byte=stream_block_offset[15:8];
+         43:stream_byte=stream_block_offset[7:0];
+         44:stream_byte=cap_sample_rate[31:24];
+         45:stream_byte=cap_sample_rate[23:16];
+         46:stream_byte=cap_sample_rate[15:8];
+         47:stream_byte=cap_sample_rate[7:0];
+         48:stream_byte=cap_channel_mask[31:24];
+         49:stream_byte=cap_channel_mask[23:16];
+         50:stream_byte=cap_channel_mask[15:8];
+         51:stream_byte=cap_channel_mask[7:0];
+         52,53,54,55:stream_byte=0;
+         56,57:stream_byte=0;
+         58:stream_byte={7'd0,stream_block_count[8]};
+         59:stream_byte=stream_block_count[7:0];
+         default:case((n-60)&3)
+           0:stream_byte=sample_value[7:0];
+           1:stream_byte=sample_value[15:8];
+           2:stream_byte=sample_value[23:16];
+           default:stream_byte=sample_value[31:24];
+         endcase
+        endcase
+    end
+endfunction
+
+// A full Stream block has fixed 336-sample metadata.  It is constructed and
+// checksummed while samples arrive, in a buffer independent of the control
+// response path.  This lets the other ping-pong buffer transmit concurrently.
+function [7:0] stream_header_byte;
+    input [5:0] n;
+    begin
+        case(n)
+          0:stream_header_byte=8'h41;1:stream_header_byte=8'h37;
+          2:stream_header_byte=8'h4c;3:stream_header_byte=8'h41;
+          4:stream_header_byte=8'h01;5:stream_header_byte=8'h04;
+          6:stream_header_byte=0;7:stream_header_byte=8'h04;
+          8:stream_header_byte=stream_session[31:24];
+          9:stream_header_byte=stream_session[23:16];
+         10:stream_header_byte=stream_session[15:8];
+         11:stream_header_byte=stream_session[7:0];
+         12:stream_header_byte=stream_build_sequence[31:24];
+         13:stream_header_byte=stream_build_sequence[23:16];
+         14:stream_header_byte=stream_build_sequence[15:8];
+         15:stream_header_byte=stream_build_sequence[7:0];
+         16:stream_header_byte=0;17:stream_header_byte=8'd40;
+         18,19,20,21:stream_header_byte=0;
+         22:stream_header_byte=8'h05;23:stream_header_byte=8'h5c;
+         24,25,26,27,28,29,30,31:stream_header_byte=0;
+         32:stream_header_byte=capture_id[31:24];
+         33:stream_header_byte=capture_id[23:16];
+         34:stream_header_byte=capture_id[15:8];
+         35:stream_header_byte=capture_id[7:0];
+         36:stream_header_byte=stream_block_offset[63:56];
+         37:stream_header_byte=stream_block_offset[55:48];
+         38:stream_header_byte=stream_block_offset[47:40];
+         39:stream_header_byte=stream_block_offset[39:32];
+         40:stream_header_byte=stream_block_offset[31:24];
+         41:stream_header_byte=stream_block_offset[23:16];
+         42:stream_header_byte=stream_block_offset[15:8];
+         43:stream_header_byte=stream_block_offset[7:0];
+         44:stream_header_byte=cap_sample_rate[31:24];
+         45:stream_header_byte=cap_sample_rate[23:16];
+         46:stream_header_byte=cap_sample_rate[15:8];
+         47:stream_header_byte=cap_sample_rate[7:0];
+         48:stream_header_byte=cap_channel_mask[31:24];
+         49:stream_header_byte=cap_channel_mask[23:16];
+         50:stream_header_byte=cap_channel_mask[15:8];
+         51:stream_header_byte=cap_channel_mask[7:0];
+         52,53,54,55,56,57:stream_header_byte=0;
+         58:stream_header_byte=1;59:stream_header_byte=8'h50;
+         default:stream_header_byte=0;
+        endcase
+    end
+endfunction
+
+function [7:0] packet_byte;
+    input [10:0] n;
+    begin packet_byte=tx_is_stream ? stream_byte(n) : response_byte(n); end
+endfunction
+
 wire [31:0] rx_crc_next = crc32_byte(request_crc,
     (rx_index>=24 && rx_index<=27) ? 8'h00 : rx_data);
-wire [31:0] response_crc_next = crc32_byte(crc_work,
-    (crc_index>=24 && crc_index<=27) ? 8'h00 : response_byte(crc_index));
+wire [31:0] response_crc_next = crc32_byte(crc_work,crc_byte);
 wire [10:0] response_total = 11'd32 + response_payload_len[10:0];
+wire tx_packet_we = state==S_CRC_WRITE || state==S_PATCH_CRC;
+wire [10:0] tx_packet_write_addr = state==S_CRC_WRITE ? crc_index :
+                                   11'd24+crc_patch_index;
+wire [7:0] tx_packet_write_data =
+    state==S_CRC_WRITE ? crc_byte :
+    crc_patch_index==0 ? response_crc[31:24] :
+    crc_patch_index==1 ? response_crc[23:16] :
+    crc_patch_index==2 ? response_crc[15:8] : response_crc[7:0];
+wire tx_packet_re = (state==S_HDR && tx_hdr_ready) ||
+                    (state==S_TX && tx_ready && !tx_last_reg);
+wire [10:0] tx_packet_read_addr = state==S_HDR ? 11'd0 :
+                                  tx_index+1'b1;
+wire stream_builder_we = stream_builder_state==SB_HEADER ||
+                         stream_builder_state==SB_DATA ||
+                         stream_builder_state==SB_PATCH;
+wire [10:0] stream_builder_write_addr =
+    stream_builder_state==SB_HEADER ? {5'd0,stream_header_index} :
+    stream_builder_state==SB_DATA ?
+      11'd60+{stream_fill,2'b00}+stream_byte_index :
+      11'd24+stream_crc_patch_index;
+wire [7:0] stream_sample_byte =
+    stream_byte_index==0 ? stream_builder_sample[7:0] :
+    stream_byte_index==1 ? stream_builder_sample[15:8] :
+    stream_byte_index==2 ? stream_builder_sample[23:16] :
+                           stream_builder_sample[31:24];
+wire [7:0] stream_builder_write_data =
+    stream_builder_state==SB_HEADER ? stream_header_byte(stream_header_index) :
+    stream_builder_state==SB_DATA ? stream_sample_byte :
+    stream_crc_patch_index==0 ? stream_final_crc[31:24] :
+    stream_crc_patch_index==1 ? stream_final_crc[23:16] :
+    stream_crc_patch_index==2 ? stream_final_crc[15:8] :
+                                stream_final_crc[7:0];
+wire [31:0] stream_builder_crc_next =
+    crc32_byte(stream_builder_crc,stream_builder_write_data);
 
 assign rx_hdr_ready = state==S_IDLE;
 assign rx_ready = state==S_RX || state==S_DRAIN;
 assign tx_hdr_valid = state==S_HDR;
-assign tx_dest_ip = source_ip;
-assign tx_dest_port = source_port;
+assign tx_dest_ip = tx_is_stream ? stream_dest_ip : source_ip;
+assign tx_dest_port = tx_is_stream ? stream_dest_port : source_port;
 assign tx_source_port = 16'd47000;
 assign tx_udp_length = 16'd8 + 16'd32 + response_payload_len;
 assign tx_data = tx_data_reg;
@@ -267,12 +484,103 @@ assign tx_last = tx_last_reg;
 assign pwm_enable = pwm_enable_reg;
 assign pwm_periods = {pwm_period[3],pwm_period[2],pwm_period[1],pwm_period[0]};
 assign pwm_highs = {pwm_high[3],pwm_high[2],pwm_high[1],pwm_high[0]};
+assign stream_ready=(stream_active||stream_draining) &&
+                    stream_builder_state==SB_WAIT;
+
+// Keep the packet store to one synchronous write port so Vivado maps it to
+// block RAM instead of thousands of address-decoded flip-flops.
+always @(posedge clk)
+    if (tx_packet_we)
+        tx_packet_mem[tx_packet_write_addr] <= tx_packet_write_data;
+
+always @(posedge clk) begin
+    if (stream_builder_we && !stream_write_buffer)
+        stream_packet_mem0[stream_builder_write_addr] <=
+            stream_builder_write_data;
+    if (stream_builder_we && stream_write_buffer)
+        stream_packet_mem1[stream_builder_write_addr] <=
+            stream_builder_write_data;
+end
+
+always @(posedge clk)
+    if (tx_packet_re) begin
+        if (!tx_from_stream_mem)
+            tx_data_reg <= tx_packet_mem[tx_packet_read_addr];
+        else if (!tx_stream_buffer)
+            tx_data_reg <= stream_packet_mem0[tx_packet_read_addr];
+        else
+            tx_data_reg <= stream_packet_mem1[tx_packet_read_addr];
+    end
 
 always @(posedge clk) begin
     stop_pulse <= 1'b0;
     pwm_strobe <= 4'b0000;
     cap_arm_pulse <= 1'b0;
     cap_read_req <= 1'b0;
+    stream_start_pulse<=1'b0;
+    stream_stop_pulse<=1'b0;
+    case(stream_builder_state)
+      SB_IDLE: if((stream_active||stream_draining) &&
+                  !stream_full_ready[stream_write_buffer])begin
+          stream_block_offset<=stream_next_offset;
+          stream_block_count<=336;
+          stream_header_index<=0;
+          stream_builder_crc<=32'hffffffff;
+          stream_builder_state<=SB_HEADER;
+      end
+      SB_HEADER:begin
+          stream_builder_crc<=stream_builder_crc_next;
+          if(stream_header_index==59)
+              stream_builder_state<=SB_WAIT;
+          else stream_header_index<=stream_header_index+1'b1;
+      end
+      SB_WAIT:begin
+          if(stream_valid&&stream_ready)begin
+              stream_samples[stream_fill]<=stream_data;
+              stream_builder_sample<=stream_data;
+              stream_next_offset<=stream_next_offset+1'b1;
+              stream_byte_index<=0;
+              stream_builder_state<=SB_DATA;
+          end else if(stream_draining&&!stream_source_running&&!stream_valid)begin
+              stream_builder_state<=SB_IDLE;
+              stream_draining<=0;
+              // A zero-sample block terminates streams that stop exactly on a
+              // 336-sample boundary.  Otherwise the final partial block is the
+              // terminator.  In both cases MORE=0 lets the host prove it saw
+              // the tail rather than merely timing out after the last data.
+              stream_block_count<={1'b0,stream_fill};
+              stream_packet_sequence<=stream_build_sequence;
+              stream_build_sequence<=stream_build_sequence+1'b1;
+              stream_more<=0;
+              stream_fill<=0;
+              stream_block_ready<=1;
+          end
+      end
+      SB_DATA:begin
+          stream_builder_crc<=stream_builder_crc_next;
+          if(stream_byte_index==3)begin
+              if(stream_fill==335)begin
+                  stream_final_crc<=~stream_builder_crc_next;
+                  stream_crc_patch_index<=0;
+                  stream_builder_state<=SB_PATCH;
+              end else begin
+                  stream_fill<=stream_fill+1'b1;
+                  stream_builder_state<=SB_WAIT;
+              end
+          end else stream_byte_index<=stream_byte_index+1'b1;
+      end
+      SB_PATCH:begin
+          if(stream_crc_patch_index==3)begin
+              stream_full_ready[stream_write_buffer]<=1;
+              stream_write_buffer<=~stream_write_buffer;
+              stream_build_sequence<=stream_build_sequence+1'b1;
+              stream_fill<=0;
+              stream_builder_state<=SB_IDLE;
+          end else
+              stream_crc_patch_index<=stream_crc_patch_index+1'b1;
+      end
+      default:stream_builder_state<=SB_IDLE;
+    endcase
     if(capture_pending)begin
         if(cap_armed||!cap_done)capture_seen_active<=1'b1;
         if(capture_seen_active&&cap_done)capture_pending<=1'b0;
@@ -292,9 +600,26 @@ always @(posedge clk) begin
         capture_seen_active <= 0;
         read_sample_pos <= 0;
         read_block_count <= 0;
+        cap_encoding <= 0;
+        rle_scan_pos<=0;rle_run_count<=0;rle_encoded_runs<=0;
+        rle_run_value<=0;rle_run_length<=0;
+        stream_fill<=0;stream_block_count<=0;stream_next_offset<=0;
+        stream_block_offset<=0;stream_packet_sequence<=0;
+        stream_build_sequence<=0;
+        stream_block_ready<=0;stream_active<=0;tx_is_stream<=0;
+        stream_full_ready<=0;stream_write_buffer<=0;stream_send_buffer<=0;
+        tx_stream_buffer<=0;tx_from_stream_mem<=0;
+        stream_builder_state<=SB_IDLE;stream_header_index<=0;
+        stream_byte_index<=0;stream_crc_patch_index<=0;
+        stream_builder_crc<=32'hffffffff;
+        stream_builder_sample<=0;stream_final_crc<=0;
+        stream_draining<=0;
+        stream_more<=0;stream_start_pulse<=0;stream_stop_pulse<=0;
+        stream_session<=0;stream_dest_ip<=0;stream_dest_port<=0;
         last_valid <= 0;
         duplicate_request <= 0;
         request_crc <= 32'hffffffff;
+        crc_byte <= 0;
         for (k=0;k<4;k=k+1) begin pwm_period[k]<=32'd125; pwm_high[k]<=32'd62; end
     end else case (state)
       S_IDLE: if (rx_hdr_valid && rx_hdr_ready) begin
@@ -305,7 +630,23 @@ always @(posedge clk) begin
           request_crc <= 32'hffffffff;
           state <= (rx_dest_port==16'd47000 && rx_udp_length>=16'd40 &&
                     rx_udp_length<=16'd72) ? S_RX :
-                   (rx_udp_length==16'd8 ? S_DROP : S_DRAIN);
+                    (rx_udp_length==16'd8 ? S_DROP : S_DRAIN);
+      end else if(stream_full_ready[stream_send_buffer])begin
+          tx_is_stream<=1;
+          tx_from_stream_mem<=1;
+          tx_stream_buffer<=stream_send_buffer;
+          response_status<=0;
+          response_payload_len<=16'd1372;
+          state<=S_HDR;
+      end else if(stream_block_ready)begin
+          tx_is_stream<=1;
+          tx_from_stream_mem<=0;
+          stream_more<=stream_active||stream_draining;
+          response_status<=0;
+          response_payload_len<=16'd28+
+                                ({7'd0,stream_block_count}<<2);
+          crc_index<=0;crc_work<=32'hffffffff;response_crc<=0;
+          state<=S_CRC;
       end
       S_RX: if (rx_valid && rx_ready) begin
           if (rx_index<64) rx_mem[rx_index] <= rx_data;
@@ -353,7 +694,13 @@ always @(posedge clk) begin
           case (command)
             16'd1,16'd2: response_payload_len <= 32;
             16'd3: response_payload_len <= 32;
-            16'd4: if(!duplicate_request)stop_pulse <= 1'b1;
+            16'd4: if(!duplicate_request)begin
+                stop_pulse<=1'b1;
+                if(stream_active)begin
+                    stream_active<=0;stream_draining<=1;
+                    stream_stop_pulse<=1;
+                end
+            end
             16'd16: begin
                 if (mem_be32(20)!=12 || rx_mem[34]!=0 || rx_mem[35]!=0 ||
                     rx_mem[32]>3 || rx_mem[33]>1 || mem_be32(36)==0 ||
@@ -376,7 +723,7 @@ always @(posedge clk) begin
                     mem_be32(36)==0 || mem_be32(36)>MAX_CAPTURE_DEPTH ||
                     (mem_be32(36)&(CAPTURE_ALIGNMENT-1))!=0 ||
                     rx_mem[52]>6 || rx_mem[53]>100 ||
-                    rx_mem[54]!=0 || rx_mem[55]!=0)
+                    rx_mem[54]>1 || rx_mem[55]!=0)
                     response_status<=16'd2;
                 else if(!duplicate_request)begin
                     cap_sample_rate<=mem_be32(32);
@@ -386,6 +733,7 @@ always @(posedge clk) begin
                     cap_trigger_mask<=mem_be32(48);
                     cap_trigger_mode<=rx_mem[52][2:0];
                     cap_pretrigger_percent<=rx_mem[53];
+                    cap_encoding<=rx_mem[54][0];
                 end
             end
             16'd33: begin
@@ -416,6 +764,38 @@ always @(posedge clk) begin
                     state<=S_WAIT_READ;
                 end
             end
+            16'd40: begin
+                if(mem_be32(20)!=0 || cap_sample_rate>32'd20000000 ||
+                   cap_encoding!=0 ||
+                   ((stream_active||stream_draining)&&!duplicate_request))
+                    response_status<=16'd2;
+                else begin
+                    if(!duplicate_request)begin
+                        capture_id<=capture_id+1'b1;
+                        stream_active<=1;
+                        stream_start_pulse<=1;
+                        stream_fill<=0;stream_block_count<=0;
+                        stream_block_ready<=0;stream_next_offset<=0;
+                        stream_block_offset<=0;stream_packet_sequence<=0;
+                        stream_build_sequence<=0;
+                        stream_full_ready<=0;
+                        stream_write_buffer<=0;stream_send_buffer<=0;
+                        stream_builder_state<=SB_IDLE;
+                        stream_draining<=0;
+                        stream_session<=session;
+                        stream_dest_ip<=source_ip;
+                        stream_dest_port<=source_port;
+                    end
+                    response_payload_len<=4;
+                end
+            end
+            16'd41: begin
+                if(mem_be32(20)!=0)response_status<=16'd2;
+                else if(!duplicate_request)begin
+                    stream_active<=0;stream_draining<=1;
+                    stream_stop_pulse<=1;
+                end
+            end
             default: response_status <= 16'd1;
           endcase
           crc_index <= 0;
@@ -425,34 +805,88 @@ always @(posedge clk) begin
       S_WAIT_READ: if(cap_read_valid)begin
           read_samples[read_sample_pos]<=cap_read_data;
           if(read_sample_pos+1>=read_block_count)begin
-              response_payload_len<=16'd28+
-                                    ({9'd0,read_block_count}<<2);
-              crc_index<=0;
-              crc_work<=32'hffffffff;
-              response_crc<=0;
-              state<=S_CRC;
+              if(cap_encoding)begin
+                  rle_scan_pos<=0;rle_run_count<=0;
+                  rle_run_length<=0;state<=S_RLE;
+              end else begin
+                  response_payload_len<=16'd28+
+                                        ({9'd0,read_block_count}<<2);
+                  crc_index<=0;
+                  crc_work<=32'hffffffff;
+                  response_crc<=0;
+                  state<=S_CRC;
+              end
           end else begin
               read_sample_pos<=read_sample_pos+1'b1;
               cap_read_index<=cap_read_index+1'b1;
               cap_read_req<=1'b1;
           end
       end
+      S_RLE:begin
+          if(rle_run_length==0)begin
+              rle_run_value<=read_samples[0];
+              rle_run_length<=1;
+              rle_scan_pos<=1;
+          end else if(rle_scan_pos<read_block_count)begin
+              if(read_samples[rle_scan_pos]==rle_run_value &&
+                 rle_run_length!=32'hffffffff)
+                  rle_run_length<=rle_run_length+1'b1;
+              else begin
+                  rle_values[rle_run_count]<=rle_run_value;
+                  rle_counts[rle_run_count]<=rle_run_length;
+                  rle_run_count<=rle_run_count+1'b1;
+                  rle_run_value<=read_samples[rle_scan_pos];
+                  rle_run_length<=1;
+              end
+              rle_scan_pos<=rle_scan_pos+1'b1;
+          end else begin
+              rle_values[rle_run_count]<=rle_run_value;
+              rle_counts[rle_run_count]<=rle_run_length;
+              rle_encoded_runs<=rle_run_count+1'b1;
+              response_payload_len<=16'd28+
+                                    ({9'd0,rle_run_count+1'b1}<<3);
+              crc_index<=0;crc_work<=32'hffffffff;response_crc<=0;
+              state<=S_CRC;
+          end
+      end
       S_CRC: begin
+          crc_byte <= (crc_index>=24 && crc_index<=27) ?
+                      8'h00 : packet_byte(crc_index);
+          state <= S_CRC_WRITE;
+      end
+      S_CRC_WRITE: begin
           crc_work <= response_crc_next;
           if (crc_index==response_total-1) begin
               response_crc <= ~response_crc_next;
-              state <= S_HDR;
-          end else crc_index <= crc_index+1'b1;
+              crc_patch_index <= 0;
+              state <= S_PATCH_CRC;
+          end else begin
+              crc_index <= crc_index+1'b1;
+              state <= S_CRC;
+          end
+      end
+      S_PATCH_CRC: begin
+          if (crc_patch_index==3) state <= S_HDR;
+          else crc_patch_index <= crc_patch_index+1'b1;
       end
       S_HDR: if (tx_hdr_ready) begin
-          tx_index<=0;tx_data_reg<=response_byte(0);
+          tx_index<=0;
           tx_last_reg<=(response_total==1);state<=S_TX;
       end
       S_TX: if (tx_valid && tx_ready) begin
-          if (tx_last) state<=S_IDLE;
+          if (tx_last) begin
+              state<=S_IDLE;
+              if(tx_is_stream)begin
+                  tx_is_stream<=0;
+                  if(tx_from_stream_mem)begin
+                      stream_full_ready[tx_stream_buffer]<=0;
+                      stream_send_buffer<=~stream_send_buffer;
+                  end else stream_block_ready<=0;
+                  tx_from_stream_mem<=0;
+              end
+          end
           else begin
               tx_index<=tx_index+1'b1;
-              tx_data_reg<=response_byte(tx_index+1'b1);
               tx_last_reg<=(tx_index+1'b1==response_total-1);
           end
       end

@@ -1,5 +1,18 @@
 # Development plan
 
+## Current status
+
+Phases 1 through 4 have connected evidence. Raw and RLE Buffer capture,
+explicit Stream termination, all four PWM outputs, 32-channel sampling and
+the public CLI are connected-passed. A 60-second, 1 MS/s Stream completed with
+60,000,013 samples and zero loss. A one-second, 20 MS/s run also completed
+with 20,002,731 samples and zero loss after increasing the block size and host
+receive buffer. Sustained 10/20 MS/s activity currently stops the FPGA core
+clock domain after roughly 12-16 seconds, so the 20 MS/s performance gate
+remains open as a board power/clock issue.
+DDR RTL simulation and timing-clean builds exist, but phase 5 remains blocked
+at connected DDR calibration as described in `docs/hardware-audit.md`.
+
 ## Target for the first usable version
 
 - 32 logic inputs on the fixed J10 assignment.
@@ -83,7 +96,7 @@ their frequency/duty measurements match the programmed values.
 - Configurable pre/post-trigger split.
 - Ethernet download with gap detection and retry.
 
-Exit gate: CH1/CH8/CH15/CH30 PWM loopbacks are captured and measured without
+Exit gate: CH1/CH8/CH18/CH30 PWM loopbacks are captured and measured without
 ILA or Vivado Hardware Manager.
 
 ## Phase 5: DDR3
@@ -131,4 +144,3 @@ command.
 - Document front-end voltage, grounding and bandwidth requirements.
 
 No QSPI erase or write is part of the earlier phases.
-

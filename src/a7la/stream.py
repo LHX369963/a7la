@@ -11,6 +11,7 @@ class CaptureAssembler:
   b=DataBlock.decode(payload)
   if (b.capture_id,b.sample_rate,b.channel_mask)!=(self.capture_id,self.sample_rate,self.channel_mask):raise ProtocolError('data stream metadata changed')
   if sequence in self.sequences:self.duplicates+=1;return
+  if b.sample_offset in self.blocks:raise ProtocolError('duplicate stream sample offset')
   self.sequences.add(sequence);self.blocks[b.sample_offset]=b
  def missing_sequences(self,first,last):return [x for x in range(first,last+1) if x not in self.sequences]
  def finish(self,expected_samples=None,allow_partial=False):

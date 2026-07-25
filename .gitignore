@@ -6,6 +6,7 @@ __pycache__/
 htmlcov/
 .venv/
 dist/
+build/
 build-python/
 *.egg-info/
 
@@ -39,6 +40,7 @@ captures/
 *.pcap
 *.pcapng
 .env
+GOAL_WORKLOG.md
 
 # Editors / OS
 .idea/

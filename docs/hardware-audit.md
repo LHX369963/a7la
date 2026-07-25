@@ -1,6 +1,6 @@
 # Hardware and software audit
 
-Date: 2026-07-25
+Date: 2026-07-26
 
 ## Verified on the connected board
 
@@ -19,6 +19,7 @@ Date: 2026-07-25
 | CH1..CH32 pin map | Pass for connected channels | Four external loopbacks were recovered at the expected frequency and duty cycle |
 | PWM1..PWM4 pin map | Pass | Internal ILA probes and external loopbacks agree |
 | Ethernet physical link | Pass | Host `enp3s0` negotiates 1000BASE-T full duplex with carrier present |
+| Ethernet control/data | Pass | INFO/status, PWM, Buffer, RLE and Stream completed through FPGA UDP logic |
 
 ## Loopback result
 
@@ -32,7 +33,10 @@ inputs at 50 MHz:
 | PWM3 | 49 | CH15 | 3.125 MHz, 31.25% |
 | PWM4 | 50 | CH30 | 5 MHz, 70% |
 
-The raw ILA capture is `hw/validation/build/ila_capture.csv`.
+The raw ILA capture is `hw/validation/build/ila_capture.csv`. On 2026-07-26,
+after the user moved the two unknown loopbacks, connected Ethernet capture
+identified the current mapping as PWM1->CH1, PWM2->CH8, PWM3->CH18 and
+PWM4->CH30.
 
 ## Pin assignment
 
@@ -62,9 +66,16 @@ JTAG, SD, HDMI, UART, LEDs, or the 50 MHz oscillator.
 - The schematic and active package constraints do not contain duplicate pins.
   A second `G3` occurrence in the vendor XDC is commented out.
 
-DDR3 is **not yet functionally accepted**.  MIG calibration, walking-bit,
-address-line, burst, and full-range tests are the first development gate before
-the capture engine is allowed to depend on external memory.
+DDR3 is **not yet functionally accepted**. The vendor DDR example and A7LA
+MIG image both lose the JTAG debug hub after MIG activity begins. A diagnostic
+build holding MIG in reset remains stable, reports its 200 MHz clock locked and
+passes timing (`WNS +0.994 ns`, `WHS +0.053 ns`). The next gate is a true cold
+power cycle followed by measurement of `VCC_DDR3` (nominal 1.5 V) and
+`VREF_DDR3` (nominal 0.75 V) if calibration still fails. After auxiliary power
+was added to the USB hub, the latest active-MIG system image reported FPGA
+`End of startup status: LOW`; the compact image immediately reprogrammed with
+startup HIGH and restored Ethernet. Hub-side auxiliary power therefore did
+not remove the board-side startup/power boundary.
 
 ## Electrical limitations
 
@@ -80,7 +91,6 @@ the capture engine is allowed to depend on external memory.
 ## Available but not yet accepted
 
 - DDR3 data integrity and sustained bandwidth.
-- RGMII packet transmit/receive through FPGA logic.
 - 100/200 MHz simultaneous input timing across all 32 channels.
 - Long-duration packet-loss-free Ethernet streaming.
 - QSPI persistent boot.  Development remains JTAG-volatile.

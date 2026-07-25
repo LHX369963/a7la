@@ -2,7 +2,8 @@ SHELL := /usr/bin/env bash
 
 .PHONY: validation-bit validation-program validation-analyze test core-test clean \
 	ethernet-bit ethernet-program ddr3-test-bit ddr3-test-program \
-	litedram-memtest-bit litedram-memtest-program
+	ethernet-debug-bit system-bit litedram-memtest-bit \
+	litedram-memtest-program
 
 validation-bit:
 	./scripts/vivado.sh -mode batch -nojournal -nolog -notrace \
@@ -32,6 +33,12 @@ ethernet-bit:
 
 ethernet-program: ethernet-bit
 	./scripts/vivado.sh -mode batch -source hw/ethernet/program.tcl -notrace
+
+ethernet-debug-bit:
+	./scripts/vivado.sh -mode batch -source hw/ethernet/build_debug.tcl -notrace
+
+system-bit:
+	./scripts/vivado.sh -mode batch -source hw/system/build.tcl -notrace
 
 ddr3-test-bit:
 	./scripts/vivado.sh -mode batch -source hw/ddr3/build_test.tcl -notrace

@@ -29,14 +29,14 @@ Result:
 
 - Vivado 2026.1
 - DRC errors: 0
-- setup WNS: 0.121 ns
-- hold WHS: 0.017 ns
+- setup WNS: 0.097 ns
+- hold WHS: 0.028 ns
 - LUTs: 9,388 / 20,800
 - registers: 9,700 / 41,600
 - block RAM tiles: 23 / 50
 - DSPs: 2 / 90
 - bitstream SHA-256:
-  `e578f6bf5190bd0256790bb51a9864468d3809111b893df46e1a904c9d3e2170`
+  `7456ddceeddf2b0dea5cc9d70eb108c76721dee27db242758f4a6e6f81346459`
 
 ## Connected proof available without the DDR power blocker
 

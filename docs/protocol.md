@@ -44,3 +44,26 @@ request payload and returns a `capture_id:u32`. `CAPTURE_READ` carries
 containing up to 64 consecutive samples. The final block can be shorter.
 BRAM captures accept depths 1..4096. DDR captures accept aligned depths
 4..134217728 samples (512 MiB raw storage).
+
+## DataBlock and Stream completion
+
+A `DataBlock` payload is `capture_id:u32, sample_offset:u64, sample_hz:u32,
+channel_mask:u32, encoding:u8, reserved[3], sample_count:u32`, followed by
+encoded samples. Raw samples are little-endian `u32`. RLE data is a sequence
+of little-endian `value:u32, run_length:u32` pairs whose run lengths sum to
+`sample_count`; zero-length runs are invalid.
+
+`STREAM_START` returns a capture ID and starts DATA sequence numbering at zero.
+Every nonterminal DATA packet sets `MORE`. `STREAM_STOP` drains the sampler
+and sends one terminal packet with `MORE` clear. A partial final block carries
+its remaining samples. When stopping exactly at a 336-sample boundary, the
+terminal packet has zero samples and an offset equal to the total sample
+count.
+
+The host reports a Stream complete only when it has the terminal packet,
+contiguous DATA sequence numbers from zero through the terminal sequence, and
+nonoverlapping sample ranges covering offset zero through the terminal end.
+Packets can arrive out of order and are written at their declared offsets.
+Missing packets are zero-filled only when partial preservation is explicitly
+allowed; the manifest then records `complete=false` and a nonzero
+`dropped_packets`.

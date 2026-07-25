@@ -35,8 +35,9 @@ module eth_echo_core #
 (
     parameter TARGET = "GENERIC",
     parameter EXTERNAL_CAPTURE = 0,
+    parameter DIAGNOSTIC_BEACON = 0,
     parameter [31:0] CAPABILITIES =
-        EXTERNAL_CAPTURE ? 32'h00000007 : 32'h00000003
+        EXTERNAL_CAPTURE ? 32'h0000001f : 32'h0000001b
 )
 (
     /*
@@ -117,6 +118,11 @@ wire tx_axis_tvalid;
 wire tx_axis_tready;
 wire tx_axis_tlast;
 wire tx_axis_tuser;
+wire [7:0] stack_tx_axis_tdata;
+wire stack_tx_axis_tvalid;
+wire stack_tx_axis_tready;
+wire stack_tx_axis_tlast;
+wire stack_tx_axis_tuser;
 
 // Ethernet frame between Ethernet modules and UDP stack
 wire rx_eth_hdr_ready;
@@ -281,6 +287,14 @@ wire [7:0] cap_pretrigger_percent;
 wire cap_arm_pulse;
 wire cap_armed,cap_triggered,cap_done,cap_read_valid;
 wire [31:0] cap_sample_count,cap_read_data;
+wire [31:0] stream_sample_data;
+wire stream_sample_valid,stream_sample_ready;
+wire stream_start_pulse,stream_stop_pulse,stream_active,stream_overflow;
+wire stream_source_running;
+wire [3:0] control_debug_state;
+wire [2:0] stream_builder_debug_state;
+wire [1:0] stream_full_ready_debug;
+wire stream_block_ready_debug;
 
 a7la_control #(
  .CAPABILITIES(CAPABILITIES),
@@ -311,11 +325,27 @@ a7la_control #(
  .cap_triggered(cap_triggered),.cap_done(cap_done),
  .cap_sample_count(cap_sample_count),.cap_read_data(cap_read_data),
  .cap_read_valid(cap_read_valid),
- .stop_pulse(stop_pulse));
+ .stream_data(stream_sample_data),.stream_valid(stream_sample_valid),
+ .stream_ready(stream_sample_ready),.stream_start_pulse(stream_start_pulse),
+ .stream_stop_pulse(stream_stop_pulse),.stream_active(stream_active),
+ .stream_source_running(stream_source_running),
+ .stop_pulse(stop_pulse),.debug_state(control_debug_state),
+ .debug_stream_builder_state(stream_builder_debug_state),
+ .debug_stream_full_ready(stream_full_ready_debug),
+ .debug_stream_block_ready(stream_block_ready_debug));
 
 pwm_bank pwm (
  .clk(clk),.rst(rst),.cfg_strobe(pwm_strobe),.cfg_enable(pwm_enable_cfg),
  .cfg_period(pwm_period_cfg),.cfg_high(pwm_high_cfg),.pwm_out(pwm_out));
+
+stream_sampler incremental_sampler(
+ .ctrl_clk(clk),.ctrl_rst(rst),.sample_clk(sample_clk),
+ .sample_rst(sample_rst),.logic_inputs(logic_inputs),
+ .cfg_sample_rate(cap_sample_rate),.cfg_channel_mask(cap_channel_mask),
+ .start_pulse(stream_start_pulse),.stop_pulse(stream_stop_pulse),
+ .data(stream_sample_data),.valid(stream_sample_valid),
+ .ready(stream_sample_ready),.overflow(stream_overflow),
+ .running(stream_source_running));
 
 assign backend_sample_rate=cap_sample_rate;
 assign backend_depth=cap_depth;
@@ -372,21 +402,116 @@ assign tx_udp_payload_axis_tuser = 0;
 
 //assign led = sw;
 assign led = {status_flags[3:0],pwm_enable_cfg};
+wire ip_tx_busy_debug,udp_tx_busy_debug;
+wire ip_tx_arp_error_debug,udp_tx_payload_error_debug;
+wire endpoint_tx_stalled =
+    (ep_tx_hdr_valid && !tx_udp_hdr_ready) ||
+    (ep_tx_valid && !tx_udp_payload_axis_tready);
+reg [20:0] endpoint_stall_count=0;
+always @(posedge clk) begin
+    if(rst || !endpoint_tx_stalled)
+        endpoint_stall_count<=0;
+    else if(!(&endpoint_stall_count))
+        endpoint_stall_count<=endpoint_stall_count+1'b1;
+end
 assign debug_bus = {
-    tx_axis_tdata,
+    control_debug_state,
+    stream_builder_debug_state,
+    stream_active,
+    stream_full_ready_debug,
+    stream_block_ready_debug,
+    ep_tx_hdr_valid,
+    tx_udp_hdr_ready,
+    ep_tx_valid,
+    tx_udp_payload_axis_tready,
+    ep_tx_last,
     tx_eth_hdr_valid,
-    rx_udp_hdr_valid,
-    rst,
+    tx_eth_hdr_ready,
+    tx_eth_payload_axis_tvalid,
+    tx_eth_payload_axis_tready,
+    stack_tx_axis_tvalid,
+    stack_tx_axis_tready,
     tx_axis_tvalid,
-    rx_axis_tuser,
-    rx_axis_tlast,
-    rx_axis_tvalid,
-    rx_eth_hdr_valid,
-    rx_eth_type
+    tx_axis_tready,
+    ip_tx_busy_debug,
+    udp_tx_busy_debug,
+    ip_tx_arp_error_debug,
+    udp_tx_payload_error_debug,
+    stream_overflow,
+    stream_source_running,
+    rx_udp_hdr_valid,
+    endpoint_stall_count[20]
 };
 assign phy_reset_n = !rst;
 
 assign uart_txd = 0;
+
+reg [25:0] beacon_timer=0;
+reg [5:0] beacon_index=0;
+reg beacon_active=0;
+reg [2:0] diagnostic_seen=0;
+always @(posedge clk) begin
+    if(rst) begin
+        beacon_timer<=0;
+        beacon_index<=0;
+        beacon_active<=0;
+        diagnostic_seen<=0;
+    end else begin
+        diagnostic_seen<=diagnostic_seen |
+            {rx_udp_hdr_valid,rx_eth_hdr_valid,rx_axis_tvalid};
+        if(DIAGNOSTIC_BEACON) begin
+            beacon_timer<=beacon_timer+1'b1;
+            if(!beacon_active && &beacon_timer) begin
+                beacon_active<=1;
+                beacon_index<=0;
+            end else if(beacon_active && tx_axis_tready) begin
+                if(beacon_index==6'd31)
+                    beacon_active<=0;
+                else
+                    beacon_index<=beacon_index+1'b1;
+            end
+        end
+    end
+end
+
+function [7:0] beacon_byte;
+    input [5:0] index;
+    begin
+        case(index)
+          0:beacon_byte=8'hd8; 1:beacon_byte=8'h43;
+          2:beacon_byte=8'hae; 3:beacon_byte=8'h2e;
+          4:beacon_byte=8'hfb; 5:beacon_byte=8'h91;
+          6:beacon_byte=8'h02; 7:beacon_byte=8'h00;
+          8:beacon_byte=8'h00; 9:beacon_byte=8'h00;
+         10:beacon_byte=8'h07;11:beacon_byte=8'h02;
+         12:beacon_byte=8'h88;13:beacon_byte=8'hb5;
+         14:beacon_byte="A";15:beacon_byte="7";
+         16:beacon_byte="D";17:beacon_byte="G";
+         18:beacon_byte=status_flags[31:24];
+         19:beacon_byte=status_flags[23:16];
+         20:beacon_byte=status_flags[15:8];
+         21:beacon_byte=status_flags[7:0];
+         22:beacon_byte={5'd0,diagnostic_seen};
+         23:beacon_byte={5'd0,rx_udp_hdr_valid,rx_eth_hdr_valid,rx_axis_tvalid};
+         24:beacon_byte=rx_eth_type[15:8];
+         25:beacon_byte=rx_eth_type[7:0];
+         26:beacon_byte=8'd0;
+         27:beacon_byte=8'd0;
+         28:beacon_byte=beacon_timer[25:18];
+         29:beacon_byte=beacon_timer[17:10];
+         30:beacon_byte=beacon_timer[9:2];
+         default:beacon_byte={6'd0,beacon_timer[1:0]};
+        endcase
+    end
+endfunction
+
+assign tx_axis_tdata=beacon_active ? beacon_byte(beacon_index) :
+    stack_tx_axis_tdata;
+assign tx_axis_tvalid=beacon_active ? 1'b1 : stack_tx_axis_tvalid;
+assign tx_axis_tlast=beacon_active ? beacon_index==6'd31 :
+    stack_tx_axis_tlast;
+assign tx_axis_tuser=beacon_active ? 1'b0 : stack_tx_axis_tuser;
+assign stack_tx_axis_tready=beacon_active ? 1'b0 : tx_axis_tready;
 
 eth_mac_1g_rgmii_fifo #(
     .TARGET(TARGET),
@@ -483,11 +608,11 @@ eth_axis_tx_inst (
     .s_eth_payload_axis_tlast(tx_eth_payload_axis_tlast),
     .s_eth_payload_axis_tuser(tx_eth_payload_axis_tuser),
     // AXI output
-    .m_axis_tdata(tx_axis_tdata),
-    .m_axis_tvalid(tx_axis_tvalid),
-    .m_axis_tready(tx_axis_tready),
-    .m_axis_tlast(tx_axis_tlast),
-    .m_axis_tuser(tx_axis_tuser),
+    .m_axis_tdata(stack_tx_axis_tdata),
+    .m_axis_tvalid(stack_tx_axis_tvalid),
+    .m_axis_tready(stack_tx_axis_tready),
+    .m_axis_tlast(stack_tx_axis_tlast),
+    .m_axis_tuser(stack_tx_axis_tuser),
     // Status signals
     .busy()
 );
@@ -604,18 +729,18 @@ udp_complete_inst (
     .m_udp_payload_axis_tuser(rx_udp_payload_axis_tuser),
     // Status signals
     .ip_rx_busy(),
-    .ip_tx_busy(),
+    .ip_tx_busy(ip_tx_busy_debug),
     .udp_rx_busy(),
-    .udp_tx_busy(),
+    .udp_tx_busy(udp_tx_busy_debug),
     .ip_rx_error_header_early_termination(),
     .ip_rx_error_payload_early_termination(),
     .ip_rx_error_invalid_header(),
     .ip_rx_error_invalid_checksum(),
     .ip_tx_error_payload_early_termination(),
-    .ip_tx_error_arp_failed(),
+    .ip_tx_error_arp_failed(ip_tx_arp_error_debug),
     .udp_rx_error_header_early_termination(),
     .udp_rx_error_payload_early_termination(),
-    .udp_tx_error_payload_early_termination(),
+    .udp_tx_error_payload_early_termination(udp_tx_payload_error_debug),
     // Configuration
     .local_mac(local_mac),
     .local_ip(local_ip),
