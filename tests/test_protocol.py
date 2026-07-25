@@ -20,6 +20,11 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaisesRegex(ProtocolError, "length"):
             Packet.decode(raw)
 
+    def test_capture_config(self):
+        cfg = CaptureConfig(100_000_000, 4096, 0xff, 1, 1, TriggerMode.RISING, 25, ENCODING_RLE32)
+        self.assertEqual(CaptureConfig.decode(cfg.encode()), cfg)
+        with self.assertRaises(ProtocolError): CaptureConfig(3, 1).encode()
+
     def test_pwm(self):
         cfg = PwmConfig(3, True, 100, 33)
         self.assertEqual(PwmConfig.decode(cfg.encode()), cfg)

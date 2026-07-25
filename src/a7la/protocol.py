@@ -93,7 +93,7 @@ class Packet:
             raise ProtocolError(str(exc)) from exc
 
 PWM_SET = struct.Struct("!BBHII")  # channel, enable, reserved, period, high
-CAPTURE_CONFIG = struct.Struct("!IIIIBBBB")
+CAPTURE_CONFIG = struct.Struct("!IIIIIBBBB")
 # sample_hz, depth, channel_mask, trigger_value, trigger_mask,
 # trigger_mode, pretrigger_percent, encoding
 
@@ -154,3 +154,33 @@ class DataBlock:
         if block.encoding == ENCODING_RLE32 and len(block.data)%8:
             raise ProtocolError("RLE sample length mismatch")
         return block
+
+class TriggerMode(IntEnum):
+    IMMEDIATE=0; RISING=1; FALLING=2; EITHER=3; HIGH=4; LOW=5; PATTERN=6
+
+@dataclass(frozen=True, slots=True)
+class CaptureConfig:
+    sample_rate: int
+    depth: int
+    channel_mask: int = 0xffffffff
+    trigger_value: int = 0
+    trigger_mask: int = 0
+    trigger_mode: TriggerMode = TriggerMode.IMMEDIATE
+    pretrigger_percent: int = 50
+    encoding: int = ENCODING_RAW32
+
+    def encode(self):
+        if self.sample_rate not in (1_000_000,2_000_000,4_000_000,5_000_000,10_000_000,20_000_000,25_000_000,40_000_000,50_000_000,100_000_000,200_000_000):
+            raise ProtocolError("unsupported sample rate")
+        if not 1 <= self.depth <= 0xffffffff: raise ProtocolError("invalid capture depth")
+        if not 0 <= self.pretrigger_percent <= 100: raise ProtocolError("invalid pretrigger percentage")
+        return CAPTURE_CONFIG.pack(self.sample_rate,self.depth,self.channel_mask,
+            self.trigger_value,self.trigger_mask,int(self.trigger_mode),
+            self.pretrigger_percent,self.encoding,0)
+
+    @classmethod
+    def decode(cls,payload):
+        if len(payload)!=CAPTURE_CONFIG.size:raise ProtocolError("invalid capture configuration")
+        rate,depth,mask,value,tmask,mode,pre,enc,res=CAPTURE_CONFIG.unpack(payload)
+        if res:raise ProtocolError("capture reserved byte is nonzero")
+        return cls(rate,depth,mask,value,tmask,TriggerMode(mode),pre,enc)
