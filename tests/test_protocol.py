@@ -1,0 +1,29 @@
+import unittest
+from a7la.protocol import *
+
+class ProtocolTests(unittest.TestCase):
+    def test_golden_roundtrip(self):
+        packet = Packet(Kind.REQUEST, Command.INFO, b"abc", 0x12345678,
+                        9, Flag.ACK_REQUIRED)
+        raw = packet.encode()
+        self.assertEqual(raw.hex(), "41374c41010100011234567800000009000200000000000353a6f98a00000000616263")
+        self.assertEqual(Packet.decode(raw), packet)
+
+    def test_crc_rejected(self):
+        raw = bytearray(Packet(Kind.REQUEST, Command.STATUS, b"x").encode())
+        raw[-1] ^= 1
+        with self.assertRaisesRegex(ProtocolError, "CRC"):
+            Packet.decode(raw)
+
+    def test_length_rejected(self):
+        raw = Packet(Kind.REQUEST, Command.INFO).encode() + b"x"
+        with self.assertRaisesRegex(ProtocolError, "length"):
+            Packet.decode(raw)
+
+    def test_pwm(self):
+        cfg = PwmConfig(3, True, 100, 33)
+        self.assertEqual(PwmConfig.decode(cfg.encode()), cfg)
+        with self.assertRaises(ProtocolError): PwmConfig(4, True, 1, 1).encode()
+        with self.assertRaises(ProtocolError): PwmConfig(0, True, 10, 11).encode()
+
+if __name__ == "__main__": unittest.main()

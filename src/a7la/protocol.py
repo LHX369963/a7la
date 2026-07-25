@@ -1,0 +1,124 @@
+"""A7LA version-1 wire protocol.
+
+All integer fields use network byte order. CRC-32 covers the complete header
+with its CRC field cleared followed by the payload.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from enum import IntEnum, IntFlag
+import struct
+import zlib
+
+MAGIC = b"A7LA"
+VERSION = 1
+HEADER = struct.Struct("!4sBBHIIHHIII")
+MAX_PAYLOAD = 1400
+
+class Kind(IntEnum):
+    REQUEST = 1
+    RESPONSE = 2
+    EVENT = 3
+    DATA = 4
+
+class Flag(IntFlag):
+    NONE = 0
+    ACK_REQUIRED = 1
+    ERROR = 2
+    MORE = 4
+
+class Command(IntEnum):
+    DISCOVER = 1
+    INFO = 2
+    STATUS = 3
+    STOP = 4
+    REG_READ = 5
+    REG_WRITE = 6
+    PWM_SET = 16
+    PWM_GET = 17
+    CAPTURE_CONFIG = 32
+    CAPTURE_ARM = 33
+    CAPTURE_READ = 34
+    CAPTURE_RETRY = 35
+    STREAM_START = 40
+    STREAM_STOP = 41
+
+class ProtocolError(ValueError):
+    pass
+
+@dataclass(frozen=True, slots=True)
+class Packet:
+    kind: Kind
+    command: Command
+    payload: bytes = b""
+    session: int = 0
+    sequence: int = 0
+    flags: Flag = Flag.NONE
+    status: int = 0
+
+    def encode(self) -> bytes:
+        if len(self.payload) > MAX_PAYLOAD:
+            raise ProtocolError(f"payload exceeds {MAX_PAYLOAD} bytes")
+        fields = (MAGIC, VERSION, int(self.kind), int(self.flags),
+                  self.session, self.sequence, int(self.command), self.status,
+                  len(self.payload), 0, 0)
+        header = HEADER.pack(*fields)
+        crc = zlib.crc32(header + self.payload) & 0xFFFFFFFF
+        fields = fields[:-2] + (crc, 0)
+        return HEADER.pack(*fields) + self.payload
+
+    @classmethod
+    def decode(cls, raw: bytes) -> "Packet":
+        if len(raw) < HEADER.size:
+            raise ProtocolError("truncated header")
+        (magic, version, kind, flags, session, sequence, command, status,
+         payload_len, received_crc, reserved) = HEADER.unpack_from(raw)
+        if magic != MAGIC:
+            raise ProtocolError("bad magic")
+        if version != VERSION:
+            raise ProtocolError(f"unsupported protocol version {version}")
+        if reserved:
+            raise ProtocolError("reserved field is nonzero")
+        if payload_len > MAX_PAYLOAD or len(raw) != HEADER.size + payload_len:
+            raise ProtocolError("invalid payload length")
+        cleared = bytearray(raw)
+        struct.pack_into("!I", cleared, 24, 0)
+        actual_crc = zlib.crc32(cleared) & 0xFFFFFFFF
+        if actual_crc != received_crc:
+            raise ProtocolError("CRC mismatch")
+        try:
+            return cls(Kind(kind), Command(command), raw[HEADER.size:], session,
+                       sequence, Flag(flags), status)
+        except ValueError as exc:
+            raise ProtocolError(str(exc)) from exc
+
+PWM_SET = struct.Struct("!BBHII")  # channel, enable, reserved, period, high
+CAPTURE_CONFIG = struct.Struct("!IIIIBBBB")
+# sample_hz, depth, channel_mask, trigger_value, trigger_mask,
+# trigger_mode, pretrigger_percent, encoding
+
+@dataclass(frozen=True, slots=True)
+class PwmConfig:
+    channel: int
+    enabled: bool
+    period_ticks: int
+    high_ticks: int
+
+    def encode(self) -> bytes:
+        if not 0 <= self.channel < 4:
+            raise ProtocolError("PWM channel must be 0..3")
+        if not 1 <= self.period_ticks <= 0xFFFFFFFF:
+            raise ProtocolError("period_ticks must be nonzero")
+        if not 0 <= self.high_ticks <= self.period_ticks:
+            raise ProtocolError("high_ticks exceeds period")
+        return PWM_SET.pack(self.channel, self.enabled, 0,
+                            self.period_ticks, self.high_ticks)
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "PwmConfig":
+        if len(payload) != PWM_SET.size:
+            raise ProtocolError("invalid PWM payload")
+        channel, enabled, reserved, period, high = PWM_SET.unpack(payload)
+        if reserved or enabled > 1:
+            raise ProtocolError("invalid PWM payload fields")
+        return cls(channel, bool(enabled), period, high)

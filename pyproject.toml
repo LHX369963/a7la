@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "a7la"
+version = "0.1.0"
+description = "Ethernet host software for the A7-LITE 32-channel logic analyzer"
+readme = "README.md"
+requires-python = ">=3.10"
+license = {text = "MIT"}
+authors = [{name = "Harry Bit"}]
+dependencies = []
+
+[project.scripts]
+a7la = "a7la.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
