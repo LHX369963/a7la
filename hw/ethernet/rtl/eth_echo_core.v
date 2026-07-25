@@ -33,7 +33,10 @@ THE SOFTWARE.
  */
 module eth_echo_core #
 (
-    parameter TARGET = "GENERIC"
+    parameter TARGET = "GENERIC",
+    parameter EXTERNAL_CAPTURE = 0,
+    parameter [31:0] CAPABILITIES =
+        EXTERNAL_CAPTURE ? 32'h00000007 : 32'h00000003
 )
 (
     /*
@@ -60,6 +63,27 @@ module eth_echo_core #
     output wire [3:0] pwm_out,
     input  wire [31:0] status_flags,
     output wire [31:0] debug_bus,
+
+    // Optional capture backend.  The DDR system image sets
+    // EXTERNAL_CAPTURE=1; the compact Ethernet image uses the internal BRAM
+    // backend and may leave these inputs tied low.
+    output wire [31:0] backend_sample_rate,
+    output wire [31:0] backend_depth,
+    output wire [31:0] backend_channel_mask,
+    output wire [31:0] backend_trigger_value,
+    output wire [31:0] backend_trigger_mask,
+    output wire [2:0]  backend_trigger_mode,
+    output wire [7:0]  backend_pretrigger_percent,
+    output wire        backend_arm_pulse,
+    output wire        backend_stop_pulse,
+    output wire        backend_read_req,
+    output wire [31:0] backend_read_index,
+    input  wire        backend_armed,
+    input  wire        backend_triggered,
+    input  wire        backend_done,
+    input  wire [31:0] backend_sample_count,
+    input  wire [31:0] backend_read_data,
+    input  wire        backend_read_valid,
 
     /*
      * Ethernet: 1000BASE-T RGMII
@@ -250,32 +274,19 @@ wire [3:0] pwm_enable_cfg, pwm_strobe;
 wire [127:0] pwm_period_cfg, pwm_high_cfg;
 wire stop_pulse;
 wire [31:0] cap_sample_rate,cap_depth,cap_channel_mask,cap_trigger_value,cap_trigger_mask;
-wire [31:0] cap_read_index,cap_read_data_sample;
-reg [31:0] cap_read_meta=0,cap_read_data=0;
+wire [31:0] cap_read_index;
+wire cap_read_req;
 wire [2:0] cap_trigger_mode;
 wire [7:0] cap_pretrigger_percent;
 wire cap_arm_pulse;
-wire cap_armed_sample,cap_triggered_sample,cap_done_sample;
-wire [31:0] cap_sample_count_sample;
-(* ASYNC_REG = "TRUE" *) reg [1:0] cap_armed_sync=0,cap_triggered_sync=0,cap_done_sync=0;
-reg [31:0] cap_count_meta=0,cap_sample_count=0;
-wire cap_armed=cap_armed_sync[1],cap_triggered=cap_triggered_sync[1];
-wire cap_done=cap_done_sync[1];
-always @(posedge clk) begin
- if(rst)begin
-  cap_armed_sync<=0;cap_triggered_sync<=0;cap_done_sync<=0;
-  cap_count_meta<=0;cap_sample_count<=0;
-  cap_read_meta<=0;cap_read_data<=0;
- end else begin
-  cap_armed_sync<={cap_armed_sync[0],cap_armed_sample};
-  cap_triggered_sync<={cap_triggered_sync[0],cap_triggered_sample};
-  cap_done_sync<={cap_done_sync[0],cap_done_sample};
-  cap_count_meta<=cap_sample_count_sample;cap_sample_count<=cap_count_meta;
-  cap_read_meta<=cap_read_data_sample;cap_read_data<=cap_read_meta;
- end
-end
+wire cap_armed,cap_triggered,cap_done,cap_read_valid;
+wire [31:0] cap_sample_count,cap_read_data;
 
-a7la_control control (
+a7la_control #(
+ .CAPABILITIES(CAPABILITIES),
+ .MAX_CAPTURE_DEPTH(EXTERNAL_CAPTURE ? 32'd134217728 : 32'd4096),
+ .CAPTURE_ALIGNMENT(EXTERNAL_CAPTURE ? 32'd4 : 32'd1)
+) control (
  .clk(clk),.rst(rst),
  .rx_hdr_valid(rx_udp_hdr_valid),.rx_hdr_ready(ep_rx_hdr_ready),
  .rx_source_ip(rx_udp_ip_source_ip),.rx_source_port(rx_udp_source_port),
@@ -295,110 +306,51 @@ a7la_control control (
  .cap_channel_mask(cap_channel_mask),.cap_trigger_value(cap_trigger_value),
  .cap_trigger_mask(cap_trigger_mask),.cap_trigger_mode(cap_trigger_mode),
  .cap_pretrigger_percent(cap_pretrigger_percent),.cap_arm_pulse(cap_arm_pulse),
- .cap_read_index(cap_read_index),.cap_armed(cap_armed),
+ .cap_read_index(cap_read_index),.cap_read_req(cap_read_req),
+ .cap_armed(cap_armed),
  .cap_triggered(cap_triggered),.cap_done(cap_done),
  .cap_sample_count(cap_sample_count),.cap_read_data(cap_read_data),
+ .cap_read_valid(cap_read_valid),
  .stop_pulse(stop_pulse));
 
 pwm_bank pwm (
  .clk(clk),.rst(rst),.cfg_strobe(pwm_strobe),.cfg_enable(pwm_enable_cfg),
  .cfg_period(pwm_period_cfg),.cfg_high(pwm_high_cfg),.pwm_out(pwm_out));
 
-// Stable configuration buses cross only while the capture engine is idle.
-// Toggle synchronizers carry the arm/stop events into the 200 MHz sample
-// domain without relying on pulse width.
-reg arm_toggle=0,stop_toggle=0;
-always @(posedge clk) begin
- if (rst) begin arm_toggle<=0;stop_toggle<=0;end
- else begin
-  if(cap_arm_pulse)arm_toggle<=~arm_toggle;
-  if(stop_pulse)stop_toggle<=~stop_toggle;
- end
-end
-(* ASYNC_REG = "TRUE" *) reg [2:0] arm_sync=0,stop_sync=0;
-always @(posedge sample_clk) begin
- if(sample_rst)begin arm_sync<=0;stop_sync<=0;end
- else begin arm_sync<={arm_sync[1:0],arm_toggle};stop_sync<={stop_sync[1:0],stop_toggle};end
-end
-wire sample_arm=arm_sync[2]^arm_sync[1];
-wire sample_stop=stop_sync[2]^stop_sync[1];
-reg [18:0] pre_dividend=0;
-reg [12:0] calculated_pre_samples=0;
-reg [11:0] sample_pre_count=0;
-reg [7:0] pre_add_remaining=0;
-reg [1:0] pre_state=0;
-reg capture_arm_internal=0;
-reg [12:0] sample_depth=13'd4096;
-reg [31:0] sample_channel_mask=32'hffffffff;
-reg [31:0] sample_trigger_value=0,sample_trigger_mask=0;
-reg [2:0] sample_trigger_mode=0;
-reg [31:0] sample_rate=32'd100000000;
-always @(posedge sample_clk) begin
- if(sample_rst)begin
-  pre_dividend<=0;calculated_pre_samples<=0;sample_pre_count<=0;
-  pre_add_remaining<=0;pre_state<=0;capture_arm_internal<=0;
-  sample_depth<=13'd4096;sample_channel_mask<=32'hffffffff;
-  sample_trigger_value<=0;sample_trigger_mask<=0;sample_trigger_mode<=0;
-  sample_rate<=32'd100000000;
- end else begin
-  capture_arm_internal<=0;
-  if(sample_arm)begin
-   sample_depth<=cap_depth[12:0];sample_channel_mask<=cap_channel_mask;
-   sample_trigger_value<=cap_trigger_value;sample_trigger_mask<=cap_trigger_mask;
-   sample_trigger_mode<=cap_trigger_mode;sample_rate<=cap_sample_rate;
-   pre_dividend<=0;pre_add_remaining<=cap_pretrigger_percent;
-   calculated_pre_samples<=0;pre_state<=1;
-  end else if(pre_state==1)begin
-   if(pre_add_remaining!=0)begin
-    pre_dividend<=pre_dividend+sample_depth;
-    pre_add_remaining<=pre_add_remaining-1'b1;
-   end else pre_state<=2;
-  end else if(pre_state==2)begin
-   if(pre_dividend>=100)begin
-    pre_dividend<=pre_dividend-100;
-    calculated_pre_samples<=calculated_pre_samples+1'b1;
-   end else begin
-    sample_pre_count<=calculated_pre_samples>=sample_depth ?
-                      sample_depth[11:0]-1'b1 :
-                      calculated_pre_samples[11:0];
-    pre_state<=3;
-   end
-  end else if(pre_state==3)begin
-   pre_state<=0;capture_arm_internal<=1;
-  end
- end
-end
-function [7:0] sample_divider;
- input [31:0] rate;
- begin case(rate)
-  32'd1000000:sample_divider=200;32'd2000000:sample_divider=100;
-  32'd4000000:sample_divider=50;32'd5000000:sample_divider=40;
-  32'd10000000:sample_divider=20;32'd20000000:sample_divider=10;
-  32'd25000000:sample_divider=8;32'd40000000:sample_divider=5;
-  32'd50000000:sample_divider=4;32'd100000000:sample_divider=2;
-  32'd200000000:sample_divider=1;default:sample_divider=2;
- endcase end
-endfunction
-wire sample_tick_enable;wire [7:0] active_sample_divider;
-sample_tick tickgen(.clk(sample_clk),.rst(sample_rst),.cfg_strobe(capture_arm_internal),
- .cfg_divider(sample_divider(sample_rate)),.tick(sample_tick_enable),
- .active_divider(active_sample_divider));
-(* IOB = "TRUE" *) reg [31:0] sampled_inputs=0;
-always @(posedge sample_clk) begin
- if(sample_rst)sampled_inputs<=0;
- else if(sample_tick_enable)sampled_inputs<=logic_inputs;
-end
-wire [12:0] bram_count;
-wire [11:0] bram_read_index=cap_read_index[11:0];
-bram_capture #(.ADDR_WIDTH(12)) capture (
- .clk(sample_clk),.rst(sample_rst),.arm(capture_arm_internal),.stop(sample_stop),
- .sample_in(sampled_inputs&sample_channel_mask),.sample_valid(sample_tick_enable),
- .trigger_mask(sample_trigger_mask),.trigger_value(sample_trigger_value),
- .trigger_mode(sample_trigger_mode),.capture_depth(sample_depth),
- .pretrigger_count(sample_pre_count),.armed(cap_armed_sample),
- .triggered(cap_triggered_sample),.done(cap_done_sample),.sample_count(bram_count),
- .rd_index(bram_read_index),.rd_data(cap_read_data_sample));
-assign cap_sample_count_sample={19'd0,bram_count};
+assign backend_sample_rate=cap_sample_rate;
+assign backend_depth=cap_depth;
+assign backend_channel_mask=cap_channel_mask;
+assign backend_trigger_value=cap_trigger_value;
+assign backend_trigger_mask=cap_trigger_mask;
+assign backend_trigger_mode=cap_trigger_mode;
+assign backend_pretrigger_percent=cap_pretrigger_percent;
+assign backend_arm_pulse=cap_arm_pulse;
+assign backend_stop_pulse=stop_pulse;
+assign backend_read_req=cap_read_req;
+assign backend_read_index=cap_read_index;
+
+generate if(EXTERNAL_CAPTURE) begin: external_capture
+    assign cap_armed=backend_armed;
+    assign cap_triggered=backend_triggered;
+    assign cap_done=backend_done;
+    assign cap_sample_count=backend_sample_count;
+    assign cap_read_data=backend_read_data;
+    assign cap_read_valid=backend_read_valid;
+end else begin: local_capture
+    bram_capture_backend backend(
+        .ctrl_clk(clk),.ctrl_rst(rst),.sample_clk(sample_clk),
+        .sample_rst(sample_rst),.logic_inputs(logic_inputs),
+        .cfg_sample_rate(cap_sample_rate),.cfg_depth(cap_depth),
+        .cfg_channel_mask(cap_channel_mask),
+        .cfg_trigger_value(cap_trigger_value),.cfg_trigger_mask(cap_trigger_mask),
+        .cfg_trigger_mode(cap_trigger_mode),
+        .cfg_pretrigger_percent(cap_pretrigger_percent),
+        .arm_pulse(cap_arm_pulse),.stop_pulse(stop_pulse),
+        .read_req(cap_read_req),.read_index(cap_read_index),
+        .read_data(cap_read_data),.read_valid(cap_read_valid),
+        .armed(cap_armed),.triggered(cap_triggered),.done(cap_done),
+        .sample_count(cap_sample_count));
+end endgenerate
 
 assign rx_udp_hdr_ready = ep_rx_hdr_ready;
 assign rx_udp_payload_axis_tready = ep_rx_ready;

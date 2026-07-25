@@ -11,6 +11,7 @@ set rtl [list \
  $root/hw/core/rtl/pwm_bank.v \
  $root/hw/core/rtl/sample_tick.v \
  $root/hw/core/rtl/bram_capture.v \
+ $root/hw/core/rtl/bram_capture_backend.v \
  $eth/rtl/iddr.v $eth/rtl/oddr.v $eth/rtl/ssio_ddr_in.v $eth/rtl/ssio_ddr_out.v \
  $eth/rtl/rgmii_phy_if.v $eth/rtl/eth_mac_1g_rgmii_fifo.v $eth/rtl/eth_mac_1g_rgmii.v \
  $eth/rtl/eth_mac_1g.v $eth/rtl/axis_gmii_rx.v $eth/rtl/axis_gmii_tx.v \

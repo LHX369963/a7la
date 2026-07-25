@@ -7,12 +7,15 @@
 // validates the complete 32-byte A7LA header (including Ethernet CRC-32),
 // applies side effects only after validation, and emits a versioned response.
 // Requests are limited to 1400 payload bytes by the protocol; the control
-// commands implemented here need at most 44 bytes total.
+// requests implemented here need at most 44 bytes total.  Finite capture
+// responses aggregate up to 64 samples per datagram.
 module a7la_control #(
     parameter integer CLOCK_HZ = 125000000,
     parameter integer BRAM_WORDS = 4096,
     parameter [63:0] DDR_BYTES = 64'd536870912,
-    parameter [31:0] CAPABILITIES = 32'h00000003
+    parameter [31:0] CAPABILITIES = 32'h00000003,
+    parameter [31:0] MAX_CAPTURE_DEPTH = BRAM_WORDS,
+    parameter [31:0] CAPTURE_ALIGNMENT = 1
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -54,16 +57,19 @@ module a7la_control #(
     output reg  [7:0]  cap_pretrigger_percent,
     output reg          cap_arm_pulse,
     output reg  [31:0] cap_read_index,
+    output reg          cap_read_req,
     input  wire         cap_armed,
     input  wire         cap_triggered,
     input  wire         cap_done,
     input  wire [31:0]  cap_sample_count,
     input  wire [31:0]  cap_read_data,
+    input  wire         cap_read_valid,
     output reg         stop_pulse
 );
 
 localparam [3:0] S_IDLE=0, S_RX=1, S_CHECK=2, S_APPLY=3,
-                 S_CRC=4, S_HDR=5, S_TX=6, S_DROP=7, S_DRAIN=8;
+                 S_CRC=4, S_HDR=5, S_TX=6, S_DROP=7, S_DRAIN=8,
+                 S_WAIT_READ=9;
 reg [3:0] state = S_IDLE;
 
 reg [7:0] rx_mem [0:63];
@@ -77,7 +83,7 @@ reg [31:0] session = 0, sequence = 0;
 reg [15:0] command = 0, response_status = 0;
 reg [15:0] response_payload_len = 0;
 reg [31:0] response_crc = 0, crc_work = 32'hffffffff;
-reg [6:0] crc_index = 0, tx_index = 0;
+reg [10:0] crc_index = 0, tx_index = 0;
 reg [7:0] tx_data_reg=0;
 reg tx_last_reg=0;
 
@@ -87,6 +93,8 @@ reg [31:0] pwm_high [0:3];
 reg [1:0] selected_pwm = 0;
 reg [31:0] capture_id = 0;
 reg [63:0] read_offset = 0;
+reg [31:0] read_samples [0:63];
+reg [6:0] read_sample_pos=0,read_block_count=0;
 reg last_valid=0,duplicate_request=0;
 reg [31:0] last_source_ip=0,last_session=0,last_sequence=0;
 reg [15:0] last_source_port=0,last_command=0;
@@ -155,8 +163,9 @@ function [7:0] info_byte;
 endfunction
 
 function [7:0] response_byte;
-    input [6:0] n;
+    input [10:0] n;
     reg [31:0] period_value, high_value;
+    reg [31:0] sample_value;
     begin
         period_value = pwm_period[selected_pwm];
         high_value = pwm_high[selected_pwm];
@@ -211,6 +220,7 @@ function [7:0] response_byte;
                    default:response_byte=0;
                  endcase
              end else if (command==16'd34 || command==16'd35) begin
+                 sample_value=n>=60 ? read_samples[(n-60)>>2] : 32'd0;
                  case (n-32)
                    0:response_byte=capture_id[31:24];1:response_byte=capture_id[23:16];
                    2:response_byte=capture_id[15:8];3:response_byte=capture_id[7:0];
@@ -223,10 +233,14 @@ function [7:0] response_byte;
                   16:response_byte=cap_channel_mask[31:24];17:response_byte=cap_channel_mask[23:16];
                   18:response_byte=cap_channel_mask[15:8];19:response_byte=cap_channel_mask[7:0];
                   20,21,22,23:response_byte=0; // raw32 plus alignment
-                  24,25,26:response_byte=0;27:response_byte=1; // one sample
-                  28:response_byte=cap_read_data[7:0];29:response_byte=cap_read_data[15:8];
-                  30:response_byte=cap_read_data[23:16];31:response_byte=cap_read_data[31:24];
-                   default:response_byte=0;
+                  24,25,26:response_byte=0;
+                  27:response_byte={1'b0,read_block_count};
+                  default:case((n-60)&3)
+                    0:response_byte=sample_value[7:0];
+                    1:response_byte=sample_value[15:8];
+                    2:response_byte=sample_value[23:16];
+                    default:response_byte=sample_value[31:24];
+                  endcase
                  endcase
              end else response_byte=0;
          end
@@ -238,7 +252,7 @@ wire [31:0] rx_crc_next = crc32_byte(request_crc,
     (rx_index>=24 && rx_index<=27) ? 8'h00 : rx_data);
 wire [31:0] response_crc_next = crc32_byte(crc_work,
     (crc_index>=24 && crc_index<=27) ? 8'h00 : response_byte(crc_index));
-wire [6:0] response_total = 7'd32 + response_payload_len[6:0];
+wire [10:0] response_total = 11'd32 + response_payload_len[10:0];
 
 assign rx_hdr_ready = state==S_IDLE;
 assign rx_ready = state==S_RX || state==S_DRAIN;
@@ -258,6 +272,7 @@ always @(posedge clk) begin
     stop_pulse <= 1'b0;
     pwm_strobe <= 4'b0000;
     cap_arm_pulse <= 1'b0;
+    cap_read_req <= 1'b0;
     if(capture_pending)begin
         if(cap_armed||!cap_done)capture_seen_active<=1'b1;
         if(capture_seen_active&&cap_done)capture_pending<=1'b0;
@@ -275,6 +290,8 @@ always @(posedge clk) begin
         capture_id <= 0;
         capture_pending <= 0;
         capture_seen_active <= 0;
+        read_sample_pos <= 0;
+        read_block_count <= 0;
         last_valid <= 0;
         duplicate_request <= 0;
         request_crc <= 32'hffffffff;
@@ -329,6 +346,10 @@ always @(posedge clk) begin
           end
       end
       S_APPLY: begin
+          // Most commands can start response CRC generation immediately.
+          // CAPTURE_READ overrides this transition and waits for the capture
+          // backend, avoiding the stale BRAM/DDR word race.
+          state <= S_CRC;
           case (command)
             16'd1,16'd2: response_payload_len <= 32;
             16'd3: response_payload_len <= 32;
@@ -352,7 +373,8 @@ always @(posedge clk) begin
             end
             16'd32: begin
                 if (mem_be32(20)!=24 || !supported_rate(mem_be32(32)) ||
-                    mem_be32(36)==0 || mem_be32(36)>BRAM_WORDS ||
+                    mem_be32(36)==0 || mem_be32(36)>MAX_CAPTURE_DEPTH ||
+                    (mem_be32(36)&(CAPTURE_ALIGNMENT-1))!=0 ||
                     rx_mem[52]>6 || rx_mem[53]>100 ||
                     rx_mem[54]!=0 || rx_mem[55]!=0)
                     response_status<=16'd2;
@@ -386,7 +408,12 @@ always @(posedge clk) begin
                 else begin
                     read_offset<={mem_be32(36),mem_be32(40)};
                     cap_read_index<=mem_be32(40);
-                    response_payload_len<=32;
+                    cap_read_req<=1'b1;
+                    read_sample_pos<=0;
+                    read_block_count<=
+                        cap_sample_count-mem_be32(40)>64 ? 7'd64 :
+                        cap_sample_count-mem_be32(40);
+                    state<=S_WAIT_READ;
                 end
             end
             default: response_status <= 16'd1;
@@ -394,7 +421,21 @@ always @(posedge clk) begin
           crc_index <= 0;
           crc_work <= 32'hffffffff;
           response_crc <= 0;
-          state <= S_CRC;
+      end
+      S_WAIT_READ: if(cap_read_valid)begin
+          read_samples[read_sample_pos]<=cap_read_data;
+          if(read_sample_pos+1>=read_block_count)begin
+              response_payload_len<=16'd28+
+                                    ({9'd0,read_block_count}<<2);
+              crc_index<=0;
+              crc_work<=32'hffffffff;
+              response_crc<=0;
+              state<=S_CRC;
+          end else begin
+              read_sample_pos<=read_sample_pos+1'b1;
+              cap_read_index<=cap_read_index+1'b1;
+              cap_read_req<=1'b1;
+          end
       end
       S_CRC: begin
           crc_work <= response_crc_next;

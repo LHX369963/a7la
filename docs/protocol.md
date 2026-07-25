@@ -40,7 +40,7 @@ return status 1.
 trigger_value:u32, trigger_mask:u32, trigger_mode:u8,
 pretrigger_percent:u8, encoding:u8, reserved:u8`. `CAPTURE_ARM` has no
 request payload and returns a `capture_id:u32`. `CAPTURE_READ` carries
-`capture_id:u32, sample_offset:u64`; the response payload is a `DataBlock`.
-The BRAM MVP intentionally returns one 32-bit sample per read. This is
-inefficient but gives the finite-capture path deterministic retransmission
-semantics before the DDR burst packetizer replaces it.
+`capture_id:u32, sample_offset:u64`; the response payload is a `DataBlock`
+containing up to 64 consecutive samples. The final block can be shorter.
+BRAM captures accept depths 1..4096. DDR captures accept aligned depths
+4..134217728 samples (512 MiB raw storage).

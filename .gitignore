@@ -49,3 +49,5 @@ captures/
 
 # Vivado transient reports
 clockInfo.txt
+
+hw/**/build-debug/

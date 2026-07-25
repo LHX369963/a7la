@@ -11,11 +11,13 @@ in this repository erases or writes QSPI flash.
 - Network: on-board RTL8211E RGMII PHY, `192.168.7.2`, UDP 47000/47001.
 - Deep storage: on-board 512 MiB x16 DDR3.
 
-The four PWM-to-input loopbacks, FPGA pin map, clock, JTAG and baseline timing
-have been verified on the connected board. The RGMII build is timing-clean,
-but packet acceptance remains blocked by a physical PHY link disagreement; see
-`evidence/ethernet-bringup.md`. Unverified functions are never described as
-passed in the evidence documents.
+The four PWM-to-input loopbacks, FPGA pin map, clock, JTAG, RGMII control
+protocol, BRAM capture and DDR3 calibration/self-test have been verified on
+the connected board. The combined Ethernet/DDR image is timing-clean. Its
+current connected test is held back by a board-power reset that physically
+disconnects the USB/JTAG hub when the full image is loaded; the compact BRAM
+image remains the safe connected-test image until external power is corrected.
+Unverified functions are never described as passed in the evidence documents.
 
 ## Reproducible checks
 
@@ -25,6 +27,8 @@ make test          # Python protocol/capture/CLI tests
 make core-test     # Vivado xsim RTL regressions
 make validation-bit
 make ethernet-bit
+# Full system, including the DDR capture engine:
+scripts/vivado.sh -mode batch -source hw/system/build.tcl -notrace
 ```
 
 Vivado 2026.1 is invoked through `scripts/vivado.sh`, which loads the bundled
@@ -36,7 +40,8 @@ logs are ignored; all build inputs are versioned.
 Install into a virtual environment with `python -m pip install -e .`, or run
 from source with `PYTHONPATH=src python -m a7la.cli`.
 
-Connected commands currently defined are `list`, `info`, `status`, and `pwm`.
+Connected commands include discovery/status, PWM, finite buffer capture and
+session control. RLE and incremental Stream are staged after the raw DDR path.
 Offline commands operate on a capture directory without hardware:
 
 ```bash

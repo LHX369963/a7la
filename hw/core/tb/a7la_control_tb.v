@@ -5,7 +5,10 @@ reg rhv=0,rv=0,rl=0,ru=0;reg[31:0]rip=32'hc0a80701;reg[15:0]rsp=50000,rdp=47000,
 wire rhr,rr,thv,tv,tl;reg thr=1,tr=1;wire[31:0]tip;wire[15:0]tdp,tsp,tlen;wire[7:0]td;
 wire[3:0]pen,pstrobe;wire[127:0]periods,highs;wire stop;
 wire[31:0]crate,cdepth,cmask,ctvalue,ctmask,crindex;wire[2:0]ctmode;wire[7:0]cpre;wire carm;
-reg[7:0] response[0:63];integer count=0,i;reg[511:0] request;reg[31:0] crc,got_crc;
+wire crreq;
+wire[31:0]crdata=32'h89abcdef+crindex;
+reg crvalid=0;reg[2:0]crdelay=0;
+reg[7:0] response[0:511];integer count=0,i;reg[511:0] request;reg[31:0] crc,got_crc;
 a7la_control dut(.clk(clk),.rst(rst),.rx_hdr_valid(rhv),.rx_hdr_ready(rhr),
  .rx_source_ip(rip),.rx_source_port(rsp),.rx_dest_port(rdp),.rx_udp_length(rlen),
  .rx_data(rd),.rx_valid(rv),.rx_ready(rr),.rx_last(rl),.rx_user(ru),
@@ -16,8 +19,20 @@ a7la_control dut(.clk(clk),.rst(rst),.rx_hdr_valid(rhv),.rx_hdr_ready(rhr),
  .cap_sample_rate(crate),.cap_depth(cdepth),.cap_channel_mask(cmask),
  .cap_trigger_value(ctvalue),.cap_trigger_mask(ctmask),.cap_trigger_mode(ctmode),
  .cap_pretrigger_percent(cpre),.cap_arm_pulse(carm),.cap_read_index(crindex),
+ .cap_read_req(crreq),
  .cap_armed(1'b0),.cap_triggered(1'b0),.cap_done(1'b1),
- .cap_sample_count(32'd4),.cap_read_data(32'h89abcdef),.stop_pulse(stop));
+ .cap_sample_count(32'd4),.cap_read_data(crdata),
+ .cap_read_valid(crvalid),.stop_pulse(stop));
+
+always @(posedge clk)begin
+ crvalid<=0;
+ if(rst)crdelay<=0;
+ else if(crreq)crdelay<=3;
+ else if(crdelay!=0)begin
+  crdelay<=crdelay-1'b1;
+  if(crdelay==1)crvalid<=1;
+ end
+end
 
 function[31:0] crcbyte;input[31:0]old;input[7:0]d;reg[31:0]c;integer j;begin
  c=old^d;for(j=0;j<8;j=j+1)c=c[0]?((c>>1)^32'hedb88320):(c>>1);crcbyte=c;
@@ -82,10 +97,12 @@ initial begin
  send_request(32);validate_response(36,16'd33);
  if({response[32],response[33],response[34],response[35]}!=1)$fatal;
  request=352'h41374c4101010000000000010000000a002200000000000cec0ab74200000000000000010000000000000002;
- send_request(44);validate_response(64,16'd34);
+ send_request(44);validate_response(68,16'd34);
  if({response[32],response[33],response[34],response[35]}!=1 ||
     {response[40],response[41],response[42],response[43]}!=2 ||
-    {response[60],response[61],response[62],response[63]}!=32'hefcdab89)$fatal;
+    response[59]!=2 ||
+    {response[60],response[61],response[62],response[63]}!=32'hf1cdab89 ||
+    {response[64],response[65],response[66],response[67]}!=32'hf2cdab89)$fatal;
  $display("A7LA_CONTROL_TB_OK");$finish;
 end
 endmodule
