@@ -46,3 +46,6 @@ captures/
 *~
 .DS_Store
 
+
+# Vivado transient reports
+clockInfo.txt
