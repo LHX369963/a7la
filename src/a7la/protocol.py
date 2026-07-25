@@ -122,3 +122,35 @@ class PwmConfig:
         if reserved or enabled > 1:
             raise ProtocolError("invalid PWM payload fields")
         return cls(channel, bool(enabled), period, high)
+
+DATA_META = struct.Struct("!IQIIB3xI")
+ENCODING_RAW32 = 0
+ENCODING_RLE32 = 1
+
+@dataclass(frozen=True, slots=True)
+class DataBlock:
+    capture_id: int
+    sample_offset: int
+    sample_rate: int
+    channel_mask: int
+    encoding: int
+    sample_count: int
+    data: bytes
+
+    def encode(self) -> bytes:
+        if self.encoding not in (ENCODING_RAW32, ENCODING_RLE32):
+            raise ProtocolError("unknown sample encoding")
+        return DATA_META.pack(self.capture_id, self.sample_offset,
+                              self.sample_rate, self.channel_mask,
+                              self.encoding, self.sample_count) + self.data
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "DataBlock":
+        if len(payload) < DATA_META.size: raise ProtocolError("truncated data metadata")
+        fields = DATA_META.unpack_from(payload)
+        block = cls(*fields, payload[DATA_META.size:])
+        if block.encoding == ENCODING_RAW32 and len(block.data) != 4*block.sample_count:
+            raise ProtocolError("raw sample length mismatch")
+        if block.encoding == ENCODING_RLE32 and len(block.data)%8:
+            raise ProtocolError("RLE sample length mismatch")
+        return block
