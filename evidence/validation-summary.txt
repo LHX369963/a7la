@@ -1,0 +1,16 @@
+A7LA hardware validation, 2026-07-25
+
+Vivado: 2026.1
+FPGA: xc7a35t-fgg484-2
+JTAG target: Digilent/210241713407
+Clock: 50 MHz on J19
+Timing: WNS 13.995 ns, WHS 0.084 ns, zero failing endpoints
+
+External PWM loopbacks sampled by the 32-channel J10 input map:
+
+CH01 frequency=1000000.000Hz duty=49.951% edges=164
+CH08 frequency=2000000.000Hz duty=32.031% edges=328
+CH15 frequency=3125000.000Hz duty=31.250% edges=512
+CH30 frequency=5000000.000Hz duty=70.020% edges=819
+
+The validation design was loaded through JTAG only.  QSPI was not written.

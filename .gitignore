@@ -1,0 +1,48 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+.venv/
+dist/
+build-python/
+*.egg-info/
+
+# Vivado generated state
+*.jou
+*.log
+*.str
+*.xpr
+*.cache/
+*.gen/
+*.hw/
+*.ip_user_files/
+*.runs/
+*.sim/
+.Xil/
+hw/**/build/
+hw/**/build-*.log
+
+# Generated FPGA artifacts
+*.bit
+*.bin
+*.ltx
+*.dcp
+*.rpt
+*.pb
+*.wdb
+*.vcd
+
+# Captures and local configuration
+captures/
+*.pcap
+*.pcapng
+.env
+
+# Editors / OS
+.idea/
+.vscode/
+*~
+.DS_Store
+
