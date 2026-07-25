@@ -93,6 +93,8 @@ class Packet:
             raise ProtocolError(str(exc)) from exc
 
 PWM_SET = struct.Struct("!BBHII")  # channel, enable, reserved, period, high
+INFO = struct.Struct("!IHHBBHIIQI")
+STATUS = struct.Struct("!IIIIIIII")
 CAPTURE_CONFIG = struct.Struct("!IIIIIBBBB")
 # sample_hz, depth, channel_mask, trigger_value, trigger_mask,
 # trigger_mode, pretrigger_percent, encoding
@@ -122,6 +124,75 @@ class PwmConfig:
         if reserved or enabled > 1:
             raise ProtocolError("invalid PWM payload fields")
         return cls(channel, bool(enabled), period, high)
+
+@dataclass(frozen=True, slots=True)
+class DeviceInfo:
+    model: int
+    protocol_version: int
+    firmware_version: int
+    channels: int
+    pwm_channels: int
+    clock_hz: int
+    bram_words: int
+    ddr_bytes: int
+    capabilities: int
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "DeviceInfo":
+        if len(payload) != INFO.size:
+            raise ProtocolError("invalid INFO payload")
+        model, proto, firmware, channels, pwm, reserved, clock, bram, ddr, caps = INFO.unpack(payload)
+        if reserved:
+            raise ProtocolError("invalid INFO reserved field")
+        return cls(model, proto, firmware, channels, pwm, clock, bram, ddr, caps)
+
+    def as_dict(self) -> dict[str, int | str]:
+        return {
+            "model": self.model.to_bytes(4, "big").decode("ascii", "replace"),
+            "protocol_version": self.protocol_version,
+            "firmware_version": f"{self.firmware_version >> 8}.{self.firmware_version & 255}",
+            "channels": self.channels,
+            "pwm_channels": self.pwm_channels,
+            "clock_hz": self.clock_hz,
+            "bram_words": self.bram_words,
+            "ddr_bytes": self.ddr_bytes,
+            "capabilities": self.capabilities,
+        }
+
+@dataclass(frozen=True, slots=True)
+class DeviceStatus:
+    flags: int
+    pwm_enable: int
+    capture_id: int
+    captured_samples: int
+    dropped_packets: int
+    error_count: int
+    phy_status: int
+    reserved: int
+
+    @classmethod
+    def decode(cls, payload: bytes) -> "DeviceStatus":
+        if len(payload) != STATUS.size:
+            raise ProtocolError("invalid STATUS payload")
+        value = cls(*STATUS.unpack(payload))
+        if value.reserved:
+            raise ProtocolError("invalid STATUS reserved field")
+        return value
+
+    def as_dict(self) -> dict[str, int | bool]:
+        return {
+            "ready": bool(self.flags & 1),
+            "phy_link": bool(self.flags & 2),
+            "ddr_calibrated": bool(self.flags & 4),
+            "capture_active": bool(self.flags & 8),
+            "capture_done": bool(self.flags & 16),
+            "pwm_enable_mask": self.pwm_enable,
+            "capture_id": self.capture_id,
+            "captured_samples": self.captured_samples,
+            "dropped_packets": self.dropped_packets,
+            "error_count": self.error_count,
+            "phy_status": self.phy_status,
+        }
 
 DATA_META = struct.Struct("!IQIIB3xI")
 ENCODING_RAW32 = 0

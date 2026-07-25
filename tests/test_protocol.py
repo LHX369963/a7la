@@ -31,4 +31,15 @@ class ProtocolTests(unittest.TestCase):
         with self.assertRaises(ProtocolError): PwmConfig(4, True, 1, 1).encode()
         with self.assertRaises(ProtocolError): PwmConfig(0, True, 10, 11).encode()
 
+    def test_device_info_and_status(self):
+        info = DeviceInfo.decode(INFO.pack(
+            0x41374c41, 1, 1, 32, 4, 0, 125_000_000, 4096,
+            512 * 1024 * 1024, 0x1f))
+        self.assertEqual(info.as_dict()["model"], "A7LA")
+        self.assertEqual(info.ddr_bytes, 512 * 1024 * 1024)
+        status = DeviceStatus.decode(
+            STATUS.pack(0b10111, 5, 7, 100, 2, 0, 0x7948, 0))
+        self.assertTrue(status.as_dict()["capture_done"])
+        self.assertFalse(status.as_dict()["capture_active"])
+
 if __name__ == "__main__": unittest.main()

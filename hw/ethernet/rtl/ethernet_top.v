@@ -21,7 +21,7 @@ MMCME2_BASE #(
  .BANDWIDTH("OPTIMIZED"), .CLKIN1_PERIOD(20.0),
  .CLKFBOUT_MULT_F(20.0), .DIVCLK_DIVIDE(1),
  .CLKOUT0_DIVIDE_F(8.0), .CLKOUT0_PHASE(0.0),
- .CLKOUT1_DIVIDE(8), .CLKOUT1_PHASE(90.0),
+ .CLKOUT1_DIVIDE(8), .CLKOUT1_PHASE(0.0),
  .CLKOUT2_DIVIDE(5), .CLKOUT2_PHASE(0.0)
 ) mmcm (
  .CLKIN1(clk_in), .CLKFBIN(fb), .CLKFBOUT(fb), .RST(1'b0), .PWRDWN(1'b0),
@@ -34,6 +34,8 @@ BUFG b1(.I(clk125_90_mmcm), .O(clk125_90));
 BUFG b2(.I(clk200_mmcm), .O(clk200));
 wire rst125;
 sync_reset #(.N(4)) reset_sync(.clk(clk125), .rst(~locked), .out(rst125));
+wire rst200;
+sync_reset #(.N(4)) reset_sync_200(.clk(clk200), .rst(~locked), .out(rst200));
 // RTL8211E requires reset asserted for at least 10 ms after clocks/power settle.
 reg [20:0] phy_reset_count = 0;
 always @(posedge clk125) begin
@@ -55,26 +57,28 @@ IDELAYE2 #(.IDELAY_TYPE("FIXED"), .IDELAY_VALUE(25), .REFCLK_FREQUENCY(200.0)) i
  .IDATAIN(ETH_RXCTL), .DATAOUT(rxctl_delay), .DATAIN(1'b0), .C(1'b0),
  .CE(1'b0), .INC(1'b0), .CINVCTRL(1'b0), .CNTVALUEIN(5'd0), .CNTVALUEOUT(),
  .LD(1'b0), .LDPIPEEN(1'b0), .REGRST(1'b0));
-// Bring-up observability; retained only in the volatile development image.
-reg [31:0] rx_clock_edges = 0;
-reg [31:0] rx_control_cycles = 0;
-always @(posedge ETH_RXCK) begin
- rx_clock_edges <= rx_clock_edges + 1;
- if (ETH_RXCTL) rx_control_cycles <= rx_control_cycles + 1;
-end
-ila_rgmii debug_ila(.clk(clk125), .probe0(rx_clock_edges), .probe1(rx_control_cycles), .probe2({mdio_reg1,mdio_reg0}));
 wire [15:0] mdio_reg0, mdio_reg1, mdio_reg17, mdio_reg26; wire [4:0] mdio_last_reg;
 mdio_scanner phy_scan(.clk(clk125),.rst(core_rst),.mdc(ETH_MDC),.mdio(ETH_MDIO),
  .reg0(mdio_reg0),.reg1(mdio_reg1),.reg17(mdio_reg17),.reg26(mdio_reg26),.last_reg(mdio_last_reg));
-assign pwm_out = 4'b0000;
 wire [7:0] unused_led;
+wire [31:0] debug_bus;
+wire [31:0] core_status = {30'd0,mdio_reg1[2],1'b1};
 eth_echo_core #(.TARGET("XILINX")) core(
  .clk(clk125), .clk90(clk125_90), .rst(core_rst),
+ .sample_clk(clk200),.sample_rst(rst200),
  .btnu(1'b0), .btnl(1'b0), .btnd(1'b0), .btnr(1'b0), .btnc(1'b0),
- .sw(la_in[7:0]), .led(unused_led),
+ .sw(la_in[7:0]),.logic_inputs(la_in), .led(unused_led), .pwm_out(pwm_out),
+ .status_flags(core_status), .debug_bus(debug_bus),
  .phy_rx_clk(ETH_RXCK), .phy_rxd(rxd_delay), .phy_rx_ctl(rxctl_delay),
  .phy_tx_clk(ETH_TXCK), .phy_txd(ETH_TXD), .phy_tx_ctl(ETH_TXCTL),
  .phy_reset_n(ETH_nRST), .phy_int_n(1'b1), .phy_pme_n(1'b1),
  .uart_rxd(1'b1), .uart_txd());
+`ifdef A7LA_DEBUG_ILA
+ila_inputs ethernet_ila(
+ .clk(clk125),
+ .probe0(debug_bus),
+ .probe1(rxd_delay)
+);
+`endif
 endmodule
 `default_nettype wire

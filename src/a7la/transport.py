@@ -50,3 +50,26 @@ class UdpDevice:
                         raise RuntimeError(f"device error {response.status}")
                     return response
         raise DeviceTimeout(f"no response from {self.address[0]}:{self.address[1]}")
+
+    def receive(self, timeout: float | None = None) -> Packet:
+        """Receive the next valid packet from this device.
+
+        This is used by incremental Stream mode after STREAM_START has been
+        acknowledged. Foreign peers and malformed datagrams are ignored.
+        """
+        previous = self.sock.gettimeout()
+        if timeout is not None:
+            self.sock.settimeout(timeout)
+        try:
+            while True:
+                raw, peer = self.sock.recvfrom(2048)
+                if peer != self.address:
+                    continue
+                try:
+                    packet = Packet.decode(raw)
+                except ProtocolError:
+                    continue
+                if packet.session == self.session:
+                    return packet
+        finally:
+            self.sock.settimeout(previous)

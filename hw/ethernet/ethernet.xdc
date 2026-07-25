@@ -38,6 +38,10 @@ set_property PACKAGE_PIN F20 [get_ports {la_in[29]}]
 set_property PACKAGE_PIN E19 [get_ports {la_in[30]}]
 set_property PACKAGE_PIN D19 [get_ports {la_in[31]}]
 set_property IOSTANDARD LVCMOS33 [get_ports {la_in[*]}]
+# Analyzer inputs are asynchronous to the internal 200 MHz sample clock.
+# Their first-stage registers are forced into the IOBs above; there is no
+# meaningful external setup/hold relationship to constrain.
+set_false_path -from [get_ports {la_in[*]}]
 
 # PWM1..PWM4 maps to J10 pins 47..50.
 set_property PACKAGE_PIN D21 [get_ports {pwm_out[0]}]

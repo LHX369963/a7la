@@ -5,7 +5,7 @@ reg [3:0] strobe=0,en=0; reg [127:0] period=0,high=0; wire [3:0] pwm;
 pwm_bank p(.clk(clk),.rst(rst),.cfg_strobe(strobe),.cfg_enable(en),.cfg_period(period),.cfg_high(high),.pwm_out(pwm));
 reg arm=0,stop=0; reg [31:0] sample_in=0,mask=1,value=0; reg [2:0] mode=1; reg [3:0] pre=4;
 wire armed,triggered,done; wire [4:0] count; reg [3:0] rd=0; wire [31:0] data;
-bram_capture #(.ADDR_WIDTH(4)) c(.clk(clk),.rst(rst),.arm(arm),.stop(stop),.sample_in(sample_in),.trigger_mask(mask),.trigger_value(value),.trigger_mode(mode),.pretrigger_count(pre),.armed(armed),.triggered(triggered),.done(done),.sample_count(count),.rd_index(rd),.rd_data(data));
+bram_capture #(.ADDR_WIDTH(4)) c(.clk(clk),.rst(rst),.arm(arm),.stop(stop),.sample_in(sample_in),.sample_valid(1'b1),.trigger_mask(mask),.trigger_value(value),.trigger_mode(mode),.capture_depth(5'd16),.pretrigger_count(pre),.armed(armed),.triggered(triggered),.done(done),.sample_count(count),.rd_index(rd),.rd_data(data));
 integer i;
 initial begin
  repeat(4) @(posedge clk); rst<=0;

@@ -1,0 +1,91 @@
+`timescale 1ns/1ps
+module a7la_control_tb;
+reg clk=0,rst=1; always #4 clk=~clk;
+reg rhv=0,rv=0,rl=0,ru=0;reg[31:0]rip=32'hc0a80701;reg[15:0]rsp=50000,rdp=47000,rlen=0;reg[7:0]rd=0;
+wire rhr,rr,thv,tv,tl;reg thr=1,tr=1;wire[31:0]tip;wire[15:0]tdp,tsp,tlen;wire[7:0]td;
+wire[3:0]pen,pstrobe;wire[127:0]periods,highs;wire stop;
+wire[31:0]crate,cdepth,cmask,ctvalue,ctmask,crindex;wire[2:0]ctmode;wire[7:0]cpre;wire carm;
+reg[7:0] response[0:63];integer count=0,i;reg[511:0] request;reg[31:0] crc,got_crc;
+a7la_control dut(.clk(clk),.rst(rst),.rx_hdr_valid(rhv),.rx_hdr_ready(rhr),
+ .rx_source_ip(rip),.rx_source_port(rsp),.rx_dest_port(rdp),.rx_udp_length(rlen),
+ .rx_data(rd),.rx_valid(rv),.rx_ready(rr),.rx_last(rl),.rx_user(ru),
+ .tx_hdr_valid(thv),.tx_hdr_ready(thr),.tx_dest_ip(tip),.tx_dest_port(tdp),
+ .tx_source_port(tsp),.tx_udp_length(tlen),.tx_data(td),.tx_valid(tv),
+ .tx_ready(tr),.tx_last(tl),.pwm_enable(pen),.pwm_periods(periods),
+ .pwm_highs(highs),.pwm_strobe(pstrobe),.status_flags(32'h00000003),
+ .cap_sample_rate(crate),.cap_depth(cdepth),.cap_channel_mask(cmask),
+ .cap_trigger_value(ctvalue),.cap_trigger_mask(ctmask),.cap_trigger_mode(ctmode),
+ .cap_pretrigger_percent(cpre),.cap_arm_pulse(carm),.cap_read_index(crindex),
+ .cap_armed(1'b0),.cap_triggered(1'b0),.cap_done(1'b1),
+ .cap_sample_count(32'd4),.cap_read_data(32'h89abcdef),.stop_pulse(stop));
+
+function[31:0] crcbyte;input[31:0]old;input[7:0]d;reg[31:0]c;integer j;begin
+ c=old^d;for(j=0;j<8;j=j+1)c=c[0]?((c>>1)^32'hedb88320):(c>>1);crcbyte=c;
+end endfunction
+
+task send_request;input integer n;integer j;begin
+ rlen=n+8;while(!rhr)@(posedge clk);@(negedge clk);rhv=1;@(posedge clk);
+ @(negedge clk);rhv=0;
+ for(j=0;j<n;j=j+1)begin
+   while(!rr)@(posedge clk);
+   @(negedge clk);rd=request[(n-1-j)*8 +: 8];rv=1;rl=(j==n-1);@(posedge clk);
+ end
+ @(negedge clk);rv=0;rl=0;rd=0;
+ count=0;i=0;while(!thv && i<200)begin i=i+1;@(posedge clk);end
+ if(!thv)begin
+   $display("response timeout state=%0d index=%0d expected=%0d crc=%08x stored=%08x",
+            dut.state,dut.rx_index,dut.expected_bytes,~dut.request_crc,
+            {dut.rx_mem[24],dut.rx_mem[25],dut.rx_mem[26],dut.rx_mem[27]});
+   $fatal;
+ end
+ begin: collect
+   while(1)begin @(posedge clk);if(tv&&tr)begin
+     response[count]=td;count=count+1;if(tl)disable collect;
+   end end
+ end
+end endtask
+
+task validate_response;input integer n;input[15:0]cmd;integer j;begin
+ if(count!=n)begin $display("bad response size %0d expected %0d",count,n);$fatal;end
+ if({response[0],response[1],response[2],response[3]}!=32'h41374c41 ||
+    response[4]!=1 || response[5]!=2 || {response[16],response[17]}!=cmd) $fatal;
+ crc=32'hffffffff;
+ for(j=0;j<n;j=j+1)crc=crcbyte(crc,(j>=24&&j<=27)?0:response[j]);
+ got_crc={response[24],response[25],response[26],response[27]};
+ if(got_crc != ~crc)begin $display("response CRC %08x expected %08x",got_crc,~crc);$fatal;end
+end endtask
+
+initial begin
+ repeat(5)@(posedge clk);rst=0;
+ request=256'h41374c410101000011223344000000050002000000000000445621dc00000000;
+ send_request(32);validate_response(64,16'd2);
+ if({response[32],response[33],response[34],response[35]}!=32'h41374c41 ||
+    response[40]!=32 || {response[44],response[45],response[46],response[47]}!=125000000) $fatal;
+
+ request=352'h41374c41010100000000000100000006001000000000000c3da50ace0000000002010000000003e8000000fa;
+ send_request(44);validate_response(32,16'd16);
+ if(pen!=4'b0100 || periods[95:64]!=1000 || highs[95:64]!=250) $fatal;
+
+ request=264'h41374c410101000000000001000000070011000000000001b8102e550000000002;
+ send_request(33);validate_response(44,16'd17);
+ if(response[32]!=2 || response[33]!=1 ||
+    {response[36],response[37],response[38],response[39]}!=1000 ||
+    {response[40],response[41],response[42],response[43]}!=250) $fatal;
+
+ request=448'h41374c410101000000000001000000080020000000000018fe04260d00000000000f42400000000400000003000000000000000000320000;
+ send_request(56);validate_response(32,16'd32);
+ if(crate!=1_000_000 || cdepth!=4 || cmask!=3 || cpre!=50)$fatal;
+ request=256'h41374c4101010000000000010000000900210000000000003819671700000000;
+ send_request(32);validate_response(36,16'd33);
+ if({response[32],response[33],response[34],response[35]}!=1)$fatal;
+ // Identical retry must not arm again or allocate another capture ID.
+ send_request(32);validate_response(36,16'd33);
+ if({response[32],response[33],response[34],response[35]}!=1)$fatal;
+ request=352'h41374c4101010000000000010000000a002200000000000cec0ab74200000000000000010000000000000002;
+ send_request(44);validate_response(64,16'd34);
+ if({response[32],response[33],response[34],response[35]}!=1 ||
+    {response[40],response[41],response[42],response[43]}!=2 ||
+    {response[60],response[61],response[62],response[63]}!=32'hefcdab89)$fatal;
+ $display("A7LA_CONTROL_TB_OK");$finish;
+end
+endmodule

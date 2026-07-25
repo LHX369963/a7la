@@ -1,8 +1,8 @@
-import tempfile,unittest
+import tempfile,unittest,zipfile
 from pathlib import Path
 from a7la.capture import Capture
 from a7la.analysis import measure,search_edges,search_pattern,select
-from a7la.export import csv_samples,vcd
+from a7la.export import csv_samples,vcd,sigrok
 from a7la.decode import uart
 
 class CaptureTests(unittest.TestCase):
@@ -23,4 +23,12 @@ class CaptureTests(unittest.TestCase):
   bits += [1]*10
   c=Capture(100000,1,bits)
   self.assertEqual(uart(c,1,10000)[0].value,0xA5)
+ def test_sigrok_export(self):
+  c=Capture(1_000_000,3,[0,1,3,2])
+  with tempfile.TemporaryDirectory() as d:
+   path=Path(d)/'capture.sr';sigrok(c,path)
+   with zipfile.ZipFile(path) as archive:
+    self.assertEqual(archive.read('version'),b'2')
+    self.assertEqual(len(archive.read('logic-1')),16)
+    self.assertIn(b'samplerate=1000000 Hz',archive.read('metadata'))
 if __name__=='__main__':unittest.main()

@@ -1,6 +1,6 @@
-"""CSV and VCD export."""
+"""CSV, VCD and native sigrok-session export."""
 from __future__ import annotations
-import csv
+import csv, struct, zipfile
 from pathlib import Path
 from .capture import Capture
 
@@ -34,3 +34,16 @@ def vcd(capture:Capture,path):
             for x,k in zip(ch,ids):
                 if prev is None or ((s^prev)>>(x-1))&1:f.write(f'{(s>>(x-1))&1}{k}\n')
             prev=s
+
+def sigrok(capture:Capture,path):
+    ch=_channels(capture)
+    metadata=['[global]','sigrok version=0.5.2','',
+              '[device 1]','capturefile=logic-1',
+              f'samplerate={capture.sample_rate} Hz','unitsize=4',
+              f'total probes={len(ch)}']
+    for x in ch:metadata.append(f'probe{x}=CH{x}')
+    raw=b''.join(struct.pack('<I',s) for s in capture.samples)
+    with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr('version','2')
+        archive.writestr('metadata','\n'.join(metadata)+'\n')
+        archive.writestr('logic-1',raw)

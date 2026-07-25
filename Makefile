@@ -1,6 +1,6 @@
 SHELL := /usr/bin/env bash
 
-.PHONY: validation-bit validation-program validation-analyze test core-test clean ethernet-bit ethernet-program
+.PHONY: validation-bit validation-program validation-analyze test core-test clean ethernet-bit ethernet-program ddr3-test-bit ddr3-test-program
 
 validation-bit:
 	./scripts/vivado.sh -mode batch -nojournal -nolog -notrace \
@@ -30,3 +30,10 @@ ethernet-bit:
 
 ethernet-program: ethernet-bit
 	./scripts/vivado.sh -mode batch -source hw/ethernet/program.tcl -notrace
+
+ddr3-test-bit:
+	./scripts/vivado.sh -mode batch -source hw/ddr3/build_test.tcl -notrace
+
+ddr3-test-program: ddr3-test-bit
+	./scripts/vivado.sh -mode batch -source hw/ddr3/program_capture.tcl -notrace
+	python3 hw/ddr3/analyze_capture.py hw/ddr3/build/test/ddr3_capture.csv
