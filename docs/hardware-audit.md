@@ -24,6 +24,7 @@ Date: 2026-07-26
 | DDR3 full range | Pass | 33,554,432 address-dependent 128-bit words wrote/read with zero errors |
 | DDR3 capture | Pass | 1,048,576 samples at both 100 and 200 MS/s read back with zero loss |
 | Sustained Stream | Pass | 32-channel 20 MS/s Stream completed for 60 seconds with zero loss |
+| Default 64-channel image | Pass | Firmware 0.2 reports 64 inputs/8 PWM; ten 512 MiB captures passed |
 
 ## Loopback result
 
@@ -40,13 +41,15 @@ inputs at 50 MHz:
 The raw ILA capture is `hw/validation/build/ila_capture.csv`. On 2026-07-26,
 after the user moved the two unknown loopbacks, connected Ethernet capture
 identified the current mapping as PWM1->CH1, PWM2->CH8, PWM3->CH18 and
-PWM4->CH30.
+PWM4->CH30. The eight-PWM default image additionally identified
+PWM5->CH54 and PWM6->CH60. PWM7/PWM8 configuration and readback pass, but
+their physical loopback wires are not currently present.
 
 ## Pin assignment
 
-CH1..CH32 uses J10 pins 1-10, 13-28, and 31-36. The experimental 64-channel
-image maps CH33..CH64 to the same positions on J11. PWM1..PWM4 uses J10 pins
-47-50. The package-pin mapping is encoded in the relevant XDC.
+CH1..CH32 uses J10 pins 1-10, 13-28, and 31-36. CH33..CH64 uses the same
+positions on J11. PWM1..PWM4 uses J10 pins 47-50 and PWM5..PWM8 uses J11
+pins 47-50. The package-pin mapping is encoded in the relevant XDC.
 
 The selected pins are free FPGA GPIO and do not overlap DDR3, RGMII, QSPI,
 JTAG, SD, HDMI, UART, LEDs, or the 50 MHz oscillator.
@@ -96,7 +99,7 @@ wiring change.
 - PWM drive is limited to 4 mA with slow slew for validation.
 - J10 provides ground on pins 12, 30, and 42, but a future high-speed probe
   front end still needs short, distributed return paths.
-- The DDR3-1066/64-channel image targets speed grade `-3` while the fitted
+- The default DDR3-1066/64-channel image targets speed grade `-3` while the fitted
   FPGA is marked `-2`; connected success does not convert this overclock into
   a guaranteed operating point.
 - Until the front-end board exists, only known-safe 3.3 V sources may be
@@ -105,5 +108,6 @@ wiring change.
 ## Available but not yet accepted
 
 - External dynamic stimulation of every input; the connected test currently
-  toggles CH1, CH8, CH18 and CH30 while all 64 channels are sampled.
+  toggles CH1, CH8, CH18, CH30, CH54 and CH60 while all 64 channels are
+  sampled.
 - QSPI persistent boot.  Development remains JTAG-volatile.

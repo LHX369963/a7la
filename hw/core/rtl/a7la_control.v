@@ -16,7 +16,9 @@ module a7la_control #(
     parameter [31:0] CAPABILITIES = 32'h00000003,
     parameter [31:0] MAX_CAPTURE_DEPTH = BRAM_WORDS,
     parameter [31:0] CAPTURE_ALIGNMENT = 1,
-    parameter integer CHANNELS = 32
+    parameter integer CHANNELS = 32,
+    parameter integer PWM_CHANNELS = 4,
+    parameter [15:0] FIRMWARE_VERSION = 16'h0002
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -44,10 +46,10 @@ module a7la_control #(
     input  wire        tx_ready,
     output wire        tx_last,
 
-    output wire [3:0]  pwm_enable,
-    output wire [127:0] pwm_periods,
-    output wire [127:0] pwm_highs,
-    output reg  [3:0]  pwm_strobe,
+    output wire [PWM_CHANNELS-1:0] pwm_enable,
+    output wire [PWM_CHANNELS*32-1:0] pwm_periods,
+    output wire [PWM_CHANNELS*32-1:0] pwm_highs,
+    output reg  [PWM_CHANNELS-1:0] pwm_strobe,
     input  wire [31:0] status_flags,
     output reg  [31:0] cap_sample_rate,
     output reg  [31:0] cap_depth,
@@ -107,10 +109,11 @@ reg [1:0] crc_patch_index=0;
 // transmit path timing-clean at 125 MHz.
 (* ram_style = "block" *) reg [7:0] tx_packet_mem [0:2047];
 
-reg [3:0] pwm_enable_reg = 0;
-reg [31:0] pwm_period [0:3];
-reg [31:0] pwm_high [0:3];
-reg [1:0] selected_pwm = 0;
+localparam integer PWM_INDEX_WIDTH=$clog2(PWM_CHANNELS);
+reg [PWM_CHANNELS-1:0] pwm_enable_reg = 0;
+reg [31:0] pwm_period [0:PWM_CHANNELS-1];
+reg [31:0] pwm_high [0:PWM_CHANNELS-1];
+reg [PWM_INDEX_WIDTH-1:0] selected_pwm = 0;
 reg [31:0] capture_id = 0;
 reg [63:0] read_offset = 0;
 reg [63:0] read_samples [0:63];
@@ -206,8 +209,11 @@ function [7:0] info_byte;
     begin
         case (n)
          0:info_byte=8'h41; 1:info_byte=8'h37; 2:info_byte=8'h4c; 3:info_byte=8'h41;
-         4:info_byte=0; 5:info_byte=1; 6:info_byte=0; 7:info_byte=1;
-         8:info_byte=CHANNELS; 9:info_byte=4; 10:info_byte=0; 11:info_byte=0;
+         4:info_byte=0; 5:info_byte=1;
+         6:info_byte=FIRMWARE_VERSION[15:8];
+         7:info_byte=FIRMWARE_VERSION[7:0];
+         8:info_byte=CHANNELS; 9:info_byte=PWM_CHANNELS;
+         10:info_byte=0; 11:info_byte=0;
          12:info_byte=CLOCK_HZ[31:24]; 13:info_byte=CLOCK_HZ[23:16];
          14:info_byte=CLOCK_HZ[15:8]; 15:info_byte=CLOCK_HZ[7:0];
          16:info_byte=BRAM_WORDS[31:24]; 17:info_byte=BRAM_WORDS[23:16];
@@ -258,7 +264,7 @@ function [7:0] response_byte;
                    1:response_byte=reported_status[23:16];
                    2:response_byte=reported_status[15:8];
                    3:response_byte=reported_status[7:0];
-                   7:response_byte={4'b0,pwm_enable_reg};
+                   7:response_byte={{(8-PWM_CHANNELS){1'b0}},pwm_enable_reg};
                    8:response_byte=capture_id[31:24];9:response_byte=capture_id[23:16];
                   10:response_byte=capture_id[15:8];11:response_byte=capture_id[7:0];
                   12:response_byte=cap_sample_count[31:24];13:response_byte=cap_sample_count[23:16];
@@ -267,7 +273,7 @@ function [7:0] response_byte;
                  endcase
              end else if (command==16'd17) begin
                  case (n-32)
-                   0:response_byte={6'b0,selected_pwm};
+                   0:response_byte=selected_pwm;
                    1:response_byte={7'b0,pwm_enable_reg[selected_pwm]};
                    2,3:response_byte=0;
                    4:response_byte=period_value[31:24]; 5:response_byte=period_value[23:16];
@@ -525,8 +531,11 @@ assign tx_data = tx_data_reg;
 assign tx_valid = state==S_TX;
 assign tx_last = tx_last_reg;
 assign pwm_enable = pwm_enable_reg;
-assign pwm_periods = {pwm_period[3],pwm_period[2],pwm_period[1],pwm_period[0]};
-assign pwm_highs = {pwm_high[3],pwm_high[2],pwm_high[1],pwm_high[0]};
+genvar pwm_index;
+generate for(pwm_index=0;pwm_index<PWM_CHANNELS;pwm_index=pwm_index+1) begin:pwm_cfg
+    assign pwm_periods[pwm_index*32 +: 32]=pwm_period[pwm_index];
+    assign pwm_highs[pwm_index*32 +: 32]=pwm_high[pwm_index];
+end endgenerate
 assign stream_ready=(stream_active||stream_draining) &&
                     stream_builder_state==SB_WAIT;
 
@@ -557,7 +566,7 @@ always @(posedge clk)
 
 always @(posedge clk) begin
     stop_pulse <= 1'b0;
-    pwm_strobe <= 4'b0000;
+    pwm_strobe <= {PWM_CHANNELS{1'b0}};
     cap_arm_pulse <= 1'b0;
     cap_read_req <= 1'b0;
     stream_start_pulse<=1'b0;
@@ -631,7 +640,7 @@ always @(posedge clk) begin
     if (rst) begin
         state <= S_IDLE;
         pwm_enable_reg <= 0;
-        cap_sample_rate <= 32'd100000000;
+        cap_sample_rate <= CHANNELS==64 ? 32'd200000000 : 32'd100000000;
         cap_depth <= BRAM_WORDS;
         cap_channel_mask <= CHANNELS==64 ?
                             64'hffffffffffffffff : 64'h00000000ffffffff;
@@ -664,7 +673,10 @@ always @(posedge clk) begin
         duplicate_request <= 0;
         request_crc <= 32'hffffffff;
         crc_byte <= 0;
-        for (k=0;k<4;k=k+1) begin pwm_period[k]<=32'd125; pwm_high[k]<=32'd62; end
+        for (k=0;k<PWM_CHANNELS;k=k+1) begin
+            pwm_period[k]<=32'd125;
+            pwm_high[k]<=32'd62;
+        end
     end else case (state)
       S_IDLE: if (rx_hdr_valid && rx_hdr_ready) begin
           source_ip <= rx_source_ip;
@@ -747,20 +759,25 @@ always @(posedge clk) begin
             end
             16'd16: begin
                 if (mem_be32(20)!=12 || rx_mem[34]!=0 || rx_mem[35]!=0 ||
-                    rx_mem[32]>3 || rx_mem[33]>1 || mem_be32(36)==0 ||
+                    rx_mem[32]>=PWM_CHANNELS || rx_mem[33]>1 ||
+                    mem_be32(36)==0 ||
                     mem_be32(40)>mem_be32(36))
                     response_status <= 16'd2;
                 else if(!duplicate_request)begin
-                    selected_pwm <= rx_mem[32][1:0];
-                    pwm_strobe[rx_mem[32][1:0]] <= 1'b1;
-                    pwm_enable_reg[rx_mem[32][1:0]] <= rx_mem[33];
-                    pwm_period[rx_mem[32][1:0]] <= mem_be32(36);
-                    pwm_high[rx_mem[32][1:0]] <= mem_be32(40);
+                    selected_pwm <= rx_mem[32][PWM_INDEX_WIDTH-1:0];
+                    pwm_strobe[rx_mem[32][PWM_INDEX_WIDTH-1:0]] <= 1'b1;
+                    pwm_enable_reg[rx_mem[32][PWM_INDEX_WIDTH-1:0]] <= rx_mem[33];
+                    pwm_period[rx_mem[32][PWM_INDEX_WIDTH-1:0]] <= mem_be32(36);
+                    pwm_high[rx_mem[32][PWM_INDEX_WIDTH-1:0]] <= mem_be32(40);
                 end
             end
             16'd17: begin
-                if (mem_be32(20)!=1 || rx_mem[32]>3) response_status<=16'd2;
-                else begin selected_pwm<=rx_mem[32][1:0]; response_payload_len<=12; end
+                if (mem_be32(20)!=1 || rx_mem[32]>=PWM_CHANNELS)
+                    response_status<=16'd2;
+                else begin
+                    selected_pwm<=rx_mem[32][PWM_INDEX_WIDTH-1:0];
+                    response_payload_len<=12;
+                end
             end
 	            16'd32: begin
                 if (mem_be32(20)!=24 || !supported_rate(mem_be32(32)) ||

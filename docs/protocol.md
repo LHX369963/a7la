@@ -34,8 +34,8 @@ backend error, including FIFO overflow or an AXI response failure.
 
 `PWM_SET` carries `channel:u8, enable:u8, reserved:u16, period_ticks:u32,
 high_ticks:u32`. `PWM_GET` carries a channel byte and returns the same
-12-byte structure. Invalid payloads return status 2; unsupported commands
-return status 1.
+12-byte structure. The default system accepts zero-based PWM channels 0..7.
+Invalid payloads return status 2; unsupported commands return status 1.
 
 `CAPTURE_CONFIG` is `sample_hz:u32, depth:u32, channel_mask:u32,
 trigger_value:u32, trigger_mask:u32, trigger_mode:u8,

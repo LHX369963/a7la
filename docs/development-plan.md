@@ -1,5 +1,9 @@
 # Development plan
 
+The implemented default has since advanced to 64 finite-capture channels,
+eight PWM outputs and DDR3-1066. The 32-channel gates below are retained as
+the historical baseline and Stream remains limited to CH1..CH32.
+
 ## Current status
 
 Phases 1 through 6 have connected evidence. Raw and RLE Buffer capture,

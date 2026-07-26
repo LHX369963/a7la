@@ -109,8 +109,8 @@ class PwmConfig:
     high_ticks: int
 
     def encode(self) -> bytes:
-        if not 0 <= self.channel < 4:
-            raise ProtocolError("PWM channel must be 0..3")
+        if not 0 <= self.channel < 8:
+            raise ProtocolError("PWM channel must be 0..7")
         if not 1 <= self.period_ticks <= 0xFFFFFFFF:
             raise ProtocolError("period_ticks must be nonzero")
         if not 0 <= self.high_ticks <= self.period_ticks:

@@ -4,7 +4,7 @@
 // Complete three-clock-domain DDR capture backend.
 //
 // ctrl_clk owns the UDP-visible configuration and random-read handshake,
-// sample_clk owns the 32-channel sampler/trigger/packer, and mem_clk owns the
+// sample_clk owns the 32/64-channel sampler/trigger/packer, and mem_clk owns the
 // LiteDRAM AXI port.  Configuration buses are held stable by the control
 // endpoint while toggle synchronizers carry the three commands.
 module ddr_capture_engine #(

@@ -1,24 +1,25 @@
 # A7LA
 
-A 32/64-channel Ethernet logic analyzer for the MicroPhase A7-LITE
+A 64-channel Ethernet logic analyzer for the MicroPhase A7-LITE
 XC7A35T-FGG484 board. Development uses volatile JTAG loading only; no command
 in this repository erases or writes QSPI flash.
 
 ## Fixed hardware assignment
 
 - Logic inputs CH1..CH32: J10 pins 1-10, 13-28, 31-36.
-- Logic inputs CH33..CH64: J11 pins 1-10, 13-28, 31-36 in the experimental
-  64-channel image.
+- Logic inputs CH33..CH64: J11 pins 1-10, 13-28, 31-36.
 - PWM1..PWM4: J10 pins 47-50.
+- PWM5..PWM8: J11 pins 47-50.
 - Network: on-board RTL8211E RGMII PHY, `192.168.7.2`, UDP 47000/47001.
 - Deep storage: on-board 512 MiB x16 DDR3.
 
-The production 32-channel image and the experimental 64-channel image have
-both been exercised on the connected board. The latter uses a `-3` timing
-target and DDR3-1066 even though the fitted FPGA is marked `-2`, so it is an
-explicit overclock rather than a production speed-grade guarantee. It passed
-100 consecutive 64-channel, 200 MSa/s, full-512-MiB captures with zero
-reported overflow. See the evidence documents for exact results.
+The default system is 64 channels at up to 200 MSa/s with eight PWM outputs
+and a DDR3-1066, 512 MiB finite-capture buffer. It uses a `-3` timing target
+even though the fitted FPGA is marked `-2`, so it remains an explicit
+overclock rather than a speed-grade guarantee. The current eight-PWM default
+image passed ten consecutive full-buffer captures with zero reported overflow;
+the preceding 64-channel build passed 100. See the evidence documents for
+exact results.
 
 ## Reproducible checks
 
@@ -28,8 +29,8 @@ make test          # Python protocol/capture/CLI tests
 make core-test     # Vivado xsim RTL regressions
 make validation-bit
 make ethernet-bit
-make system-bit     # Full system, including the DDR capture engine
-make system64-1066-bit  # Experimental -3 target, DDR3-1066, 64 channels
+make system-bit     # Default 64ch/8-PWM/DDR3-1066 system
+make system-program # Build and load the default image over volatile JTAG
 make ddr3-full-test-program
 ```
 

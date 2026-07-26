@@ -3,7 +3,7 @@ SHELL := /usr/bin/env bash
 .PHONY: validation-bit validation-program validation-analyze test core-test clean \
 	ethernet-bit ethernet-program ddr3-test-bit ddr3-test-program \
 	ddr3-full-test-bit ddr3-full-test-program \
-	ethernet-debug-bit system-bit litedram-memtest-bit \
+	ethernet-debug-bit system-bit system-program litedram-memtest-bit \
 	litedram-memtest-program system64-1066-bit system64-1066-program
 
 validation-bit:
@@ -41,14 +41,17 @@ ethernet-debug-bit:
 system-bit:
 	./scripts/vivado.sh -mode batch -source hw/system/build.tcl -notrace
 
-system64-1066-bit:
+system-program: system-bit
 	./scripts/vivado.sh -mode batch -nojournal -nolog -notrace \
-		-source hw/system/build_1066_64.tcl
+		-source scripts/program-bit.tcl -tclargs hw/system/build/system.bit
 
-system64-1066-program: system64-1066-bit
-	./scripts/vivado.sh -mode batch -nojournal -nolog -notrace \
-		-source scripts/program-bit.tcl -tclargs \
-		hw/system/build-1066-64/system64-1066.bit
+system64-1066-bit:
+	@echo "system64-1066-bit is now the default system-bit target"
+	$(MAKE) system-bit
+
+system64-1066-program:
+	@echo "system64-1066-program now uses the default system image"
+	$(MAKE) system-program
 
 ddr3-test-bit:
 	./scripts/vivado.sh -mode batch -source hw/ddr3/build_test.tcl -notrace

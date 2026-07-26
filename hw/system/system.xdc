@@ -86,6 +86,11 @@ set_property PACKAGE_PIN D21 [get_ports {pwm_out[0]}]
 set_property PACKAGE_PIN G21 [get_ports {pwm_out[1]}]
 set_property PACKAGE_PIN C22 [get_ports {pwm_out[2]}]
 set_property PACKAGE_PIN B22 [get_ports {pwm_out[3]}]
+# PWM5..PWM8 maps to J11 pins 47..50.
+set_property PACKAGE_PIN P15 [get_ports {pwm_out[4]}]
+set_property PACKAGE_PIN R16 [get_ports {pwm_out[5]}]
+set_property PACKAGE_PIN AB7 [get_ports {pwm_out[6]}]
+set_property PACKAGE_PIN AB6 [get_ports {pwm_out[7]}]
 set_property IOSTANDARD LVCMOS33 [get_ports {pwm_out[*]}]
 set_property DRIVE 4 [get_ports {pwm_out[*]}]
 set_property SLEW SLOW [get_ports {pwm_out[*]}]
@@ -112,4 +117,5 @@ set_property SLEW FAST [get_ports {ETH_TXCK ETH_TXCTL ETH_TXD[*]}]
 # TX clock and 25-tap IDELAYE2 on RX data/control.
 create_clock -name rgmii_rx_clk -period 8.000 [get_ports ETH_RXCK]
 
-# DDR3 pins and electrical properties are generated from hw/ddr3/mig.prj.
+# DDR3 pins and electrical properties are generated from
+# hw/ddr3/mig-1066.prj by the default 64-channel system build.

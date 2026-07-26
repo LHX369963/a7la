@@ -3,7 +3,8 @@ set out $dir/build/test-1066
 file mkdir $out
 file mkdir $out/ip
 
-# Experimental only: the physical device is speed grade -2.
+# The system default uses this -3 timing target as an explicit overclock of
+# the physically fitted -2 device.
 create_project -force a7la_ddr3_test_1066 $out -part xc7a35t-fgg484-3
 set_property target_language Verilog [current_project]
 add_files $dir/ddr3_test_top_1066.v
@@ -15,7 +16,7 @@ set_property generic "HOLD_MIG_RESET=0 MEMTEST_WORDS=33554432" \
 
 create_ip -name mig_7series -vendor xilinx.com -library ip -version 4.2 \
     -module_name mig_7series_0 -dir $out/ip
-set_property CONFIG.XML_INPUT_FILE $dir/mig-1066-experimental.prj \
+set_property CONFIG.XML_INPUT_FILE $dir/mig-1066.prj \
     [get_ips mig_7series_0]
 generate_target all [get_ips mig_7series_0]
 

@@ -37,6 +37,7 @@ module eth_echo_core #
     parameter EXTERNAL_CAPTURE = 0,
     parameter DIAGNOSTIC_BEACON = 0,
     parameter integer CHANNELS = 32,
+    parameter integer PWM_CHANNELS = 4,
     parameter [31:0] CAPABILITIES =
         EXTERNAL_CAPTURE ? 32'h0000001f : 32'h0000001b
 )
@@ -62,7 +63,7 @@ module eth_echo_core #
     input  wire [7:0] sw,
     input  wire [63:0] logic_inputs,
     output wire [7:0] led,
-    output wire [3:0] pwm_out,
+    output wire [PWM_CHANNELS-1:0] pwm_out,
     input  wire [31:0] status_flags,
     output wire [31:0] debug_bus,
 
@@ -277,8 +278,8 @@ wire ep_tx_hdr_valid, ep_tx_valid, ep_tx_last;
 wire [31:0] ep_tx_dest_ip;
 wire [15:0] ep_tx_dest_port, ep_tx_source_port, ep_tx_udp_length;
 wire [7:0] ep_tx_data;
-wire [3:0] pwm_enable_cfg, pwm_strobe;
-wire [127:0] pwm_period_cfg, pwm_high_cfg;
+wire [PWM_CHANNELS-1:0] pwm_enable_cfg,pwm_strobe;
+wire [PWM_CHANNELS*32-1:0] pwm_period_cfg,pwm_high_cfg;
 wire stop_pulse;
 wire [31:0] cap_sample_rate,cap_depth;
 wire [63:0] cap_channel_mask,cap_trigger_value,cap_trigger_mask;
@@ -306,7 +307,8 @@ a7la_control #(
 	                    EXTERNAL_CAPTURE ? 32'd134217728 : 32'd4096),
 	 .CAPTURE_ALIGNMENT(EXTERNAL_CAPTURE && CHANNELS==64 ? 32'd2 :
 	                    EXTERNAL_CAPTURE ? 32'd4 : 32'd1),
-	 .CHANNELS(CHANNELS)
+	 .CHANNELS(CHANNELS),
+	 .PWM_CHANNELS(PWM_CHANNELS)
 ) control (
  .clk(clk),.rst(rst),
  .rx_hdr_valid(rx_udp_hdr_valid),.rx_hdr_ready(ep_rx_hdr_ready),
@@ -341,7 +343,7 @@ a7la_control #(
  .debug_stream_full_ready(stream_full_ready_debug),
  .debug_stream_block_ready(stream_block_ready_debug));
 
-pwm_bank pwm (
+pwm_bank #(.CHANNELS(PWM_CHANNELS)) pwm (
  .clk(clk),.rst(rst),.cfg_strobe(pwm_strobe),.cfg_enable(pwm_enable_cfg),
  .cfg_period(pwm_period_cfg),.cfg_high(pwm_high_cfg),.pwm_out(pwm_out));
 
@@ -411,7 +413,11 @@ assign tx_udp_payload_axis_tlast = ep_tx_last;
 assign tx_udp_payload_axis_tuser = 0;
 
 //assign led = sw;
-assign led = {status_flags[3:0],pwm_enable_cfg};
+generate if(PWM_CHANNELS==8) begin:pwm_leds
+    assign led=pwm_enable_cfg;
+end else begin:status_leds
+    assign led={status_flags[3:0],pwm_enable_cfg};
+end endgenerate
 wire ip_tx_busy_debug,udp_tx_busy_debug;
 wire ip_tx_arp_error_debug,udp_tx_payload_error_debug;
 wire endpoint_tx_stalled =

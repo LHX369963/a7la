@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "a7la"
-version = "0.1.0"
-description = "Ethernet host software for the A7-LITE 32/64-channel logic analyzer"
+version = "0.2.0"
+description = "Ethernet host software for the A7-LITE 64-channel logic analyzer"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {text = "MIT"}

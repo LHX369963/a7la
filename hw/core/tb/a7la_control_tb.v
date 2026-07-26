@@ -3,7 +3,7 @@ module a7la_control_tb;
 reg clk=0,rst=1; always #4 clk=~clk;
 reg rhv=0,rv=0,rl=0,ru=0;reg[31:0]rip=32'hc0a80701;reg[15:0]rsp=50000,rdp=47000,rlen=0;reg[7:0]rd=0;
 wire rhr,rr,thv,tv,tl;reg thr=1,tr=1;wire[31:0]tip;wire[15:0]tdp,tsp,tlen;wire[7:0]td;
-wire[3:0]pen,pstrobe;wire[127:0]periods,highs;wire stop;
+	wire[7:0]pen,pstrobe;wire[255:0]periods,highs;wire stop;
 	wire[31:0]crate,cdepth,crindex;wire[63:0]cmask,ctvalue,ctmask;
 	wire[2:0]ctmode;wire[7:0]cpre;wire carm;
 wire crreq;
@@ -16,7 +16,7 @@ reg crvalid=0;reg[2:0]crdelay=0;
 wire sready,sstart,sstop,sactive;
 reg sv=0;reg[31:0]sd=0;
 	reg[7:0] response[0:2047];integer count=0,i;reg[639:0] request;reg[31:0] crc,got_crc;
-	a7la_control #(.CHANNELS(64)) dut(
+		a7la_control #(.CHANNELS(64),.PWM_CHANNELS(8)) dut(
 	 .clk(clk),.rst(rst),.rx_hdr_valid(rhv),.rx_hdr_ready(rhr),
  .rx_source_ip(rip),.rx_source_port(rsp),.rx_dest_port(rdp),.rx_udp_length(rlen),
  .rx_data(rd),.rx_valid(rv),.rx_ready(rr),.rx_last(rl),.rx_user(ru),
@@ -87,15 +87,18 @@ initial begin
  request=256'h41374c410101000011223344000000050002000000000000445621dc00000000;
  send_request(32);validate_response(64,16'd2);
  if({response[32],response[33],response[34],response[35]}!=32'h41374c41 ||
-	    response[40]!=64 || {response[44],response[45],response[46],response[47]}!=125000000) $fatal;
+		    response[38]!=0 || response[39]!=2 ||
+		    response[40]!=64 || response[41]!=8 ||
+		    {response[44],response[45],response[46],response[47]}!=125000000) $fatal;
 
- request=352'h41374c41010100000000000100000006001000000000000c3da50ace0000000002010000000003e8000000fa;
- send_request(44);validate_response(32,16'd16);
- if(pen!=4'b0100 || periods[95:64]!=1000 || highs[95:64]!=250) $fatal;
+	 request=352'h41374c41010100010000000100000006001000000000000c25f66ac10000000007010000000003e8000000fa;
+	 send_request(44);validate_response(32,16'd16);
+	 if(pen!=8'b10000000 || periods[255:224]!=1000 ||
+	    highs[255:224]!=250)$fatal;
 
- request=264'h41374c410101000000000001000000070011000000000001b8102e550000000002;
- send_request(33);validate_response(44,16'd17);
- if(response[32]!=2 || response[33]!=1 ||
+	 request=264'h41374c4101010001000000010000000700110000000000012f677c4d0000000007;
+	 send_request(33);validate_response(44,16'd17);
+	 if(response[32]!=7 || response[33]!=1 ||
     {response[36],response[37],response[38],response[39]}!=1000 ||
     {response[40],response[41],response[42],response[43]}!=250) $fatal;
 

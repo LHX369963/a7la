@@ -4,15 +4,24 @@ set eth $root/third_party/verilog-ethernet
 set out $dir/build
 file mkdir $out
 file mkdir $out/ip
-create_project -in_memory -part xc7a35t-fgg484-2
+create_project -in_memory -part xc7a35t-fgg484-3
 set mig_xci $out/ip/mig_7series_0/mig_7series_0.xci
+if {[file exists $mig_xci]} {
+ set mig_file [open $mig_xci r]
+ set mig_text [read $mig_file]
+ close $mig_file
+ if {[string first "mig-1066.prj" $mig_text] < 0} {
+  file delete -force $out/ip/mig_7series_0
+ }
+}
 if {[file exists $mig_xci]} {
  read_ip $mig_xci
 } else {
  create_ip -name mig_7series -vendor xilinx.com -library ip -version 4.2 \
   -module_name mig_7series_0 -dir $out/ip
+ set_property CONFIG.XML_INPUT_FILE $root/hw/ddr3/mig-1066.prj \
+  [get_ips mig_7series_0]
 }
-set_property CONFIG.XML_INPUT_FILE $root/hw/ddr3/mig.prj [get_ips mig_7series_0]
 generate_target all [get_ips mig_7series_0]
 synth_ip [get_ips mig_7series_0]
 set rtl [list \
@@ -39,7 +48,7 @@ set rtl [list \
  $eth/lib/axis/rtl/axis_async_fifo_adapter.v $eth/lib/axis/rtl/sync_reset.v]
 read_verilog $rtl
 read_xdc $dir/system.xdc
-synth_design -top a7la_system_top -part xc7a35t-fgg484-2
+synth_design -top a7la_system_top -part xc7a35t-fgg484-3
 set ddr_clks [get_clocks -quiet -of_objects [get_pins -quiet dram/ui_clk]]
 set_clock_groups -asynchronous \
  -group [get_clocks clk125_mmcm] -group [get_clocks clk200_mmcm] \
@@ -63,6 +72,7 @@ route_design -directive AggressiveExplore
 report_timing_summary -file $out/timing.txt
 report_bus_skew -file $out/bus-skew.txt
 report_utilization -file $out/utilization.txt
+report_drc -file $out/drc.txt
 write_checkpoint -force $out/system.dcp
 write_bitstream -force $out/system.bit
 set setup_slack [get_property SLACK \

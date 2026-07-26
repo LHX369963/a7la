@@ -7,7 +7,7 @@ module a7la_system_top #(
 ) (
     input wire clk_50mhz,
     input wire [63:0] la_in,
-    output wire [3:0] pwm_out,
+    output wire [7:0] pwm_out,
     output wire ETH_nRST, output wire ETH_MDC, inout wire ETH_MDIO,
     input wire ETH_RXCK, input wire ETH_RXCTL, input wire [3:0] ETH_RXD,
     output wire ETH_TXCK, output wire ETH_TXCTL, output wire [3:0] ETH_TXD,
@@ -145,6 +145,7 @@ wire [31:0] core_status={26'd0,backend_error,1'b0,ddr_error_sync[1],
                          ddr_done_sync[1],mdio_reg1[2],1'b1};
 eth_echo_core #(.TARGET("XILINX"),.EXTERNAL_CAPTURE(1),
  .CHANNELS(64),
+ .PWM_CHANNELS(8),
  .DIAGNOSTIC_BEACON(DIAGNOSTIC_BEACON),
  .CAPABILITIES(32'h0000001f)) core(
  .clk(clk125),.clk90(clk125_90),.rst(core_rst),.sample_clk(clk200),.sample_rst(rst200),

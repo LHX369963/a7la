@@ -7,13 +7,21 @@ file mkdir $out/ip
 create_project -in_memory -part xc7a35t-fgg484-3
 set mig_xci $out/ip/mig_7series_0/mig_7series_0.xci
 if {[file exists $mig_xci]} {
+ set mig_file [open $mig_xci r]
+ set mig_text [read $mig_file]
+ close $mig_file
+ if {[string first "mig-1066.prj" $mig_text] < 0} {
+  file delete -force $out/ip/mig_7series_0
+ }
+}
+if {[file exists $mig_xci]} {
  read_ip $mig_xci
 } else {
  create_ip -name mig_7series -vendor xilinx.com -library ip -version 4.2 \
   -module_name mig_7series_0 -dir $out/ip
+ set_property CONFIG.XML_INPUT_FILE \
+  $root/hw/ddr3/mig-1066.prj [get_ips mig_7series_0]
 }
-set_property CONFIG.XML_INPUT_FILE \
- $root/hw/ddr3/mig-1066-experimental.prj [get_ips mig_7series_0]
 generate_target all [get_ips mig_7series_0]
 synth_ip [get_ips mig_7series_0]
 set rtl [list \

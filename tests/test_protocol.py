@@ -58,9 +58,9 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(CaptureConfig.decode(cfg.encode()), cfg)
 
     def test_pwm(self):
-        cfg = PwmConfig(3, True, 100, 33)
+        cfg = PwmConfig(7, True, 100, 33)
         self.assertEqual(PwmConfig.decode(cfg.encode()), cfg)
-        with self.assertRaises(ProtocolError): PwmConfig(4, True, 1, 1).encode()
+        with self.assertRaises(ProtocolError): PwmConfig(8, True, 1, 1).encode()
         with self.assertRaises(ProtocolError): PwmConfig(0, True, 10, 11).encode()
 
     def test_device_info_and_status(self):

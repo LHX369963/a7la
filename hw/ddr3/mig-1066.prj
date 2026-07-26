@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+<!-- Default DDR3-1066 configuration for the 64-channel system. -->
 <Project NoOfControllers="1">
   <ModuleName>mig_7series_0</ModuleName>
   <dci_inouts_inputs>1</dci_inouts_inputs>
