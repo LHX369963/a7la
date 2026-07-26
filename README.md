@@ -13,13 +13,13 @@ in this repository erases or writes QSPI flash.
 
 The FPGA pin map, clock, JTAG, RGMII control protocol, all four PWM outputs,
 BRAM capture, RLE and incremental Stream have been verified on the connected
-board. The compact image is timing-clean and is the current connected-test
-image. DDR3 is not yet accepted: both the vendor example and the A7LA MIG
-design lose the JTAG debug hub when MIG activity starts, while a diagnostic
-image that holds MIG in reset remains stable. See the evidence documents for
-the exact verified boundary. Full-width 20 MS/s Stream is accepted for one
-second; its 60-second gate remains open because sustained high activity stops
-the FPGA core clock domain after roughly 12-16 seconds.
+board. Both compact and DDR system images are timing-clean. With the JTAG and
+UART USB-C ports connected directly to the computer, the DDR system starts and
+calibrates reliably. A full 512 MiB address-dependent write/read test passed
+with zero errors, as did 1,048,576-sample, 32-channel Buffer captures at 100
+and 200 MS/s. Full-width 20 MS/s Stream passed its 60-second gate with zero
+application, protocol, NIC or kernel UDP loss. See the evidence documents for
+the exact measurements and the earlier USB hub power boundary.
 
 ## Reproducible checks
 
@@ -30,6 +30,7 @@ make core-test     # Vivado xsim RTL regressions
 make validation-bit
 make ethernet-bit
 make system-bit     # Full system, including the DDR capture engine
+make ddr3-full-test-program
 ```
 
 Vivado 2026.1 is invoked through `scripts/vivado.sh`, which loads the bundled

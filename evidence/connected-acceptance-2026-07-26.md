@@ -52,20 +52,44 @@ samples per full datagram.
 
 ## Sustained-load boundary
 
-The 60-second 20 MS/s exit gate is not accepted. At sustained 10/20 MS/s, the
-FPGA stops transmitting after roughly 12-16 seconds and no longer answers
-control requests. A timing-clean debug image initially exposes its ILA, but
-the Debug Hub becomes unreachable at the same failure. XADC remains readable
-afterward and reports 41.8 C, VCCINT 1.006 V, VCCAUX 1.801 V and VCCBRAM
-1.007 V. Low-load 1 MS/s remains stable for 60 seconds. This confines the
-remaining fault to the board's high-activity core clock/power behavior, not
-Stream termination or host disk reconstruction.
+The earlier USB-hub setup stopped transmitting after roughly 12-16 seconds at
+10/20 MS/s. After both board USB-C ports were connected directly to the
+computer, the same full DDR system image completed the gate:
 
-## DDR boundary
+- requested mode: 32-channel raw Stream at 20 MS/s for 60 seconds
+- retained samples: 1,199,992,649
+- raw bytes: 4,799,970,596
+- terminal packet: received
+- application-reported dropped packets: 0
+- NIC RX errors/drops added during the run: 0
+- kernel `UdpInErrors`, `UdpRcvbufErrors`, `UdpInCsumErrors` added: 0
+- final FPGA error count: 0
 
-This evidence does not accept DDR3. With USB-hub auxiliary power connected,
-the latest active-MIG system image failed configuration with FPGA
-`End of startup status: LOW`. The compact production image then programmed
-with startup HIGH and restored Ethernet with error count zero. See
-`docs/hardware-audit.md` for the vendor-example, MIG-reset and JTAG isolation
-results.
+The board remained responsive after the run. XADC reported 65.8 C,
+VCCINT 1.006 V, VCCAUX 1.798 V and VCCBRAM 1.006 V.
+
+## DDR acceptance
+
+After a cold cycle with direct USB-C connections, the full system configured
+with `End of startup status: HIGH`, reported 536,870,912 DDR bytes and
+`ddr_calibrated=true`.
+
+The dedicated AXI test twice wrote and read 33,554,432 address-dependent
+128-bit words, covering `0x00000000` through `0x1ffffff0`. All 4096 samples in
+each post-test ILA snapshot showed:
+
+- calibration complete and MMCM locked
+- UI reset deasserted
+- `done=1`, `failed=0`
+- `error_count=0`
+- final index `0x01ffffff`
+
+The full system then completed 1,048,576-sample, all-channel Buffer captures
+at both 100 and 200 MS/s. Each produced exactly 4,194,304 raw bytes, a complete
+manifest, zero dropped packets and FPGA error count zero. PWM1..PWM4 loopbacks
+on CH1, CH8, CH18 and CH30 measured at their expected frequencies in both
+captures.
+
+The same images failed or stalled through the former powered USB hub. Direct
+computer connections removed both the DDR startup and sustained-Stream
+failures, locating the prior boundary in the hub/power path.

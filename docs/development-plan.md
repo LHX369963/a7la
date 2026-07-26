@@ -2,16 +2,14 @@
 
 ## Current status
 
-Phases 1 through 4 have connected evidence. Raw and RLE Buffer capture,
+Phases 1 through 6 have connected evidence. Raw and RLE Buffer capture,
 explicit Stream termination, all four PWM outputs, 32-channel sampling and
-the public CLI are connected-passed. A 60-second, 1 MS/s Stream completed with
-60,000,013 samples and zero loss. A one-second, 20 MS/s run also completed
-with 20,002,731 samples and zero loss after increasing the block size and host
-receive buffer. Sustained 10/20 MS/s activity currently stops the FPGA core
-clock domain after roughly 12-16 seconds, so the 20 MS/s performance gate
-remains open as a board power/clock issue.
-DDR RTL simulation and timing-clean builds exist, but phase 5 remains blocked
-at connected DDR calibration as described in `docs/hardware-audit.md`.
+the public CLI are connected-passed. With both board USB-C ports connected
+directly to the computer, the DDR system starts and calibrates. A full 512 MiB
+address-dependent write/read test completed with zero errors. One-million
+sample Buffer captures passed at both 100 and 200 MS/s. A 60-second,
+32-channel 20 MS/s Stream retained 1,199,992,649 samples with an explicit
+terminal packet and zero application, protocol, NIC or kernel UDP loss.
 
 ## Target for the first usable version
 
@@ -110,6 +108,9 @@ ILA or Vivado Hardware Manager.
 Exit gate: repeated full-memory tests pass and 32-channel 100 MHz capture is
 read back without corruption.
 
+Status: connected-passed for two full-range tests and 100/200 MS/s bounded
+captures.
+
 ## Phase 6: performance modes
 
 - Buffer at 100 MHz, then 200 MHz after timing and hardware validation.
@@ -121,6 +122,8 @@ read back without corruption.
 
 Exit gate: 60-second 32-channel/20 MHz Stream run without unreported loss;
 bounded 32-channel/200 MHz DDR capture passes loopback checks.
+
+Status: connected-passed.
 
 ## Phase 7: host feature parity
 

@@ -6,7 +6,7 @@ Date: 2026-07-25 (Asia/Shanghai)
 
 - 32-bit samples are registered and triggered in the 200 MHz sample domain.
 - Four samples are packed into each 128-bit DDR beat.
-- A 512-beat asynchronous FIFO crosses into the 100 MHz LiteDRAM user domain.
+- A 512-beat asynchronous FIFO crosses into the 100 MHz MIG AXI user domain.
 - The AXI writer emits up to 16-beat bursts, splits at 4 KiB boundaries and
   wraps over the configured circular buffer.
 - Finite reads preserve logical order after wrap and cache each 128-bit word
@@ -38,25 +38,29 @@ Result:
 - bitstream SHA-256:
   `7456ddceeddf2b0dea5cc9d70eb108c76721dee27db242758f4a6e6f81346459`
 
-## Connected proof available without the DDR power blocker
+## Connected proof
 
-The current compact BRAM image was rebuilt from the same controller/backend
-interface, programmed over JTAG, and used for a 128-sample immediate capture:
+With both board USB-C ports connected directly to the computer, the full MIG
+system image starts with FPGA startup HIGH and reports calibration complete.
+The dedicated full-range AXI test was run twice with an address-dependent
+128-bit pattern over all 33,554,432 locations:
 
-- result: `complete=true`
-- raw byte count: 512
-- FPGA status: `captured_samples=128`, `error_count=0`
-- packet trace request commands:
-  `[CAPTURE_CONFIG, CAPTURE_ARM, STATUS, STATUS, CAPTURE_READ, CAPTURE_READ]`
+- covered byte addresses: `0x00000000` through `0x1ffffff0`
+- stable result: `done=1`, `failed=0`, `error_count=0`
+- final word index: `0x01ffffff`
+- full-test timing: WNS +0.994 ns, WHS +0.054 ns
+- bitstream DRC errors: 0
 
-Thus each of the two reads returned 64 consecutive samples; the host rebuilt
-the exact requested 128 samples.
+The production capture path then completed two 1,048,576-sample, 32-channel
+captures, one at 100 MS/s and one at 200 MS/s. Each saved exactly 4,194,304
+bytes, was marked complete with zero dropped packets and left the FPGA error
+count at zero. PWM loopback measurements confirmed sample order and timing.
 
-## Remaining connected gate
+The full-range build, program, wait and result capture are reproducible with:
 
-The combined Ethernet/DDR bitstream is not claimed as connected-passed.
-Loading it currently causes the board's USB hub and FT232H JTAG adapter to
-physically disconnect and re-enumerate after about one second. The compact
-image remains stable. This is the documented board-power/reset blocker that
-requires a physical supply change before DDR capture can be accepted on the
-real board.
+```bash
+make ddr3-full-test-program
+```
+
+After allowing the test to complete, `scripts/capture-ila-now.tcl` reads its
+stable result without reprogramming the FPGA.

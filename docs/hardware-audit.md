@@ -20,6 +20,10 @@ Date: 2026-07-26
 | PWM1..PWM4 pin map | Pass | Internal ILA probes and external loopbacks agree |
 | Ethernet physical link | Pass | Host `enp3s0` negotiates 1000BASE-T full duplex with carrier present |
 | Ethernet control/data | Pass | INFO/status, PWM, Buffer, RLE and Stream completed through FPGA UDP logic |
+| DDR3 calibration | Pass | Full system and dedicated test images report calibration complete |
+| DDR3 full range | Pass | 33,554,432 address-dependent 128-bit words wrote/read with zero errors |
+| DDR3 capture | Pass | 1,048,576 samples at both 100 and 200 MS/s read back with zero loss |
+| Sustained Stream | Pass | 32-channel 20 MS/s Stream completed for 60 seconds with zero loss |
 
 ## Loopback result
 
@@ -54,8 +58,8 @@ JTAG, SD, HDMI, UART, LEDs, or the 50 MHz oscillator.
 - Schematic straps select no PHY-side RX or TX clock delay.
 - The production FPGA design must therefore implement and constrain the RGMII
   clock/data skew explicitly.
-- The host wired interface has carrier but intentionally has no IPv4 address.
-  Wi-Fi retains the default route, so a dedicated static subnet is safe.
+- The host wired interface uses `192.168.7.1/24` without a gateway. Wi-Fi
+  retains the default route.
 
 ## DDR3 facts
 
@@ -66,16 +70,23 @@ JTAG, SD, HDMI, UART, LEDs, or the 50 MHz oscillator.
 - The schematic and active package constraints do not contain duplicate pins.
   A second `G3` occurrence in the vendor XDC is commented out.
 
-DDR3 is **not yet functionally accepted**. The vendor DDR example and A7LA
-MIG image both lose the JTAG debug hub after MIG activity begins. A diagnostic
-build holding MIG in reset remains stable, reports its 200 MHz clock locked and
-passes timing (`WNS +0.994 ns`, `WHS +0.053 ns`). The next gate is a true cold
-power cycle followed by measurement of `VCC_DDR3` (nominal 1.5 V) and
-`VREF_DDR3` (nominal 0.75 V) if calibration still fails. After auxiliary power
-was added to the USB hub, the latest active-MIG system image reported FPGA
-`End of startup status: LOW`; the compact image immediately reprogrammed with
-startup HIGH and restored Ethernet. Hub-side auxiliary power therefore did
-not remove the board-side startup/power boundary.
+DDR3 is functionally accepted with both board USB-C ports connected directly
+to the computer. After a true cold cycle, the full system configured with FPGA
+startup HIGH, calibrated 512 MiB DDR3 and restored the 1000BASE-T endpoint.
+The dedicated test then wrote and read all 33,554,432 128-bit locations from
+address `0x00000000` through `0x1ffffff0`. Its stable ILA result was
+`done=1`, `failed=0`, `error_count=0`, `index=0x01ffffff`.
+
+The full-range test build passed timing (`WNS +0.994 ns`, `WHS +0.054 ns`) and
+bitstream DRC. The full system subsequently captured and read back 1,048,576
+32-bit samples at both 100 and 200 MS/s with complete manifests, zero dropped
+packets and hardware error count zero.
+
+Earlier active-MIG and sustained high-rate tests failed while both board
+USB-C connections passed through an externally powered USB hub. Direct
+computer connections removed both failures. This is strong evidence that the
+old boundary was in that USB hub/power path; it was not reproduced after the
+wiring change.
 
 ## Electrical limitations
 
@@ -90,7 +101,5 @@ not remove the board-side startup/power boundary.
 
 ## Available but not yet accepted
 
-- DDR3 data integrity and sustained bandwidth.
 - 100/200 MHz simultaneous input timing across all 32 channels.
-- Long-duration packet-loss-free Ethernet streaming.
 - QSPI persistent boot.  Development remains JTAG-volatile.
