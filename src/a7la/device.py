@@ -40,7 +40,7 @@ def read_status(device: UdpDevice) -> DeviceStatus:
     return DeviceStatus.decode(device.request(Command.STATUS).payload)
 
 def finite_capture(device: UdpDevice, config: CaptureConfig, timeout=30.0) -> Capture:
-    device.request(Command.CAPTURE_CONFIG, config.encode())
+    device.request(config.command, config.encode())
     arm = device.request(Command.CAPTURE_ARM)
     if len(arm.payload) != 4:
         raise ProtocolError("invalid CAPTURE_ARM response")

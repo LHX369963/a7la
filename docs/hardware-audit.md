@@ -44,9 +44,9 @@ PWM4->CH30.
 
 ## Pin assignment
 
-CH1..CH32 uses J10 pins 1-10, 13-28, and 31-36.  PWM1..PWM4 uses
-J10 pins 47-50.  The complete package-pin mapping is encoded in
-`hw/validation/validation.xdc`.
+CH1..CH32 uses J10 pins 1-10, 13-28, and 31-36. The experimental 64-channel
+image maps CH33..CH64 to the same positions on J11. PWM1..PWM4 uses J10 pins
+47-50. The package-pin mapping is encoded in the relevant XDC.
 
 The selected pins are free FPGA GPIO and do not overlap DDR3, RGMII, QSPI,
 JTAG, SD, HDMI, UART, LEDs, or the 50 MHz oscillator.
@@ -96,10 +96,14 @@ wiring change.
 - PWM drive is limited to 4 mA with slow slew for validation.
 - J10 provides ground on pins 12, 30, and 42, but a future high-speed probe
   front end still needs short, distributed return paths.
+- The DDR3-1066/64-channel image targets speed grade `-3` while the fitted
+  FPGA is marked `-2`; connected success does not convert this overclock into
+  a guaranteed operating point.
 - Until the front-end board exists, only known-safe 3.3 V sources may be
   connected.
 
 ## Available but not yet accepted
 
-- 100/200 MHz simultaneous input timing across all 32 channels.
+- External dynamic stimulation of every input; the connected test currently
+  toggles CH1, CH8, CH18 and CH30 while all 64 channels are sampled.
 - QSPI persistent boot.  Development remains JTAG-volatile.

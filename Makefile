@@ -4,7 +4,7 @@ SHELL := /usr/bin/env bash
 	ethernet-bit ethernet-program ddr3-test-bit ddr3-test-program \
 	ddr3-full-test-bit ddr3-full-test-program \
 	ethernet-debug-bit system-bit litedram-memtest-bit \
-	litedram-memtest-program
+	litedram-memtest-program system64-1066-bit system64-1066-program
 
 validation-bit:
 	./scripts/vivado.sh -mode batch -nojournal -nolog -notrace \
@@ -40,6 +40,15 @@ ethernet-debug-bit:
 
 system-bit:
 	./scripts/vivado.sh -mode batch -source hw/system/build.tcl -notrace
+
+system64-1066-bit:
+	./scripts/vivado.sh -mode batch -nojournal -nolog -notrace \
+		-source hw/system/build_1066_64.tcl
+
+system64-1066-program: system64-1066-bit
+	./scripts/vivado.sh -mode batch -nojournal -nolog -notrace \
+		-source scripts/program-bit.tcl -tclargs \
+		hw/system/build-1066-64/system64-1066.bit
 
 ddr3-test-bit:
 	./scripts/vivado.sh -mode batch -source hw/ddr3/build_test.tcl -notrace

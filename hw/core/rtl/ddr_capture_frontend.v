@@ -1,7 +1,7 @@
 `timescale 1ns/1ps
 `default_nettype none
 
-// Trigger and pack the 32-bit acquisition stream in the 200 MHz sample domain.
+// Trigger and pack the acquisition stream in the 200 MHz sample domain.
 //
 // Every output beat contains one to four consecutive samples.  The fixed
 // layout lets an asynchronous FIFO move complete 128-bit DDR beats into the
@@ -11,15 +11,17 @@
 // Samples are emitted before the trigger as well as after it.  The DDR writer
 // treats its storage as a ring, so once the final beat is committed the next
 // physical write address is the logical beginning of a full capture.
-module ddr_capture_frontend (
+module ddr_capture_frontend #(
+    parameter integer SAMPLE_WIDTH = 32
+) (
     input  wire         clk,
     input  wire         rst,
     input  wire         arm,
     input  wire         stop,
-    input  wire [31:0]  sample_in,
+    input  wire [SAMPLE_WIDTH-1:0] sample_in,
     input  wire         sample_valid,
-    input  wire [31:0]  trigger_mask,
-    input  wire [31:0]  trigger_value,
+    input  wire [SAMPLE_WIDTH-1:0] trigger_mask,
+    input  wire [SAMPLE_WIDTH-1:0] trigger_value,
     input  wire [2:0]   trigger_mode,
     input  wire [31:0]  capture_depth,
     input  wire [31:0]  pretrigger_count,
@@ -39,30 +41,36 @@ reg [127:0] pack_data=0;
 reg [2:0] pack_count=0;
 reg [131:0] pending_data=0;
 reg pending_valid=0;
-reg [31:0] previous=0;
-reg [31:0] sample_pipe=0;
+localparam integer SAMPLES_PER_BEAT = 128/SAMPLE_WIDTH;
+
+reg [SAMPLE_WIDTH-1:0] previous=0;
+reg [SAMPLE_WIDTH-1:0] sample_pipe=0;
 reg sample_pipe_valid=0;
+reg [SAMPLE_WIDTH-1:0] decision_sample=0;
+reg decision_valid=0;
 reg trigger_pipe=0;
+reg [7:0] rise_partial=0,fall_partial=0;
+reg [7:0] high_partial=0,low_partial=0,match_partial=0;
 reg [31:0] pre_available=0;
 reg [31:0] pre_post_remaining=0;
 reg [31:0] post_remaining=0;
 reg abort_pending=0;
 
-wire any_rise = |((~previous & sample_in) & trigger_mask);
-wire any_fall = |(( previous & ~sample_in) & trigger_mask);
-wire trigger_now =
-    trigger_mode==0 ? 1'b1 :
-    trigger_mode==1 ? any_rise :
-    trigger_mode==2 ? any_fall :
-    trigger_mode==3 ? (any_rise|any_fall) :
-    trigger_mode==4 ? |(sample_in & trigger_mask) :
-    trigger_mode==5 ? |(~sample_in & trigger_mask) :
-    trigger_mode==6 ? ((sample_in & trigger_mask)==
-                       (trigger_value & trigger_mask)) : 1'b0;
+wire [63:0] sample64={{(64-SAMPLE_WIDTH){1'b0}},sample_in};
+wire [63:0] previous64={{(64-SAMPLE_WIDTH){1'b0}},previous};
+wire [63:0] mask64={{(64-SAMPLE_WIDTH){1'b0}},trigger_mask};
+wire [63:0] value64={{(64-SAMPLE_WIDTH){1'b0}},trigger_value};
+wire [63:0] rise_bits=(~previous64 & sample64) & mask64;
+wire [63:0] fall_bits=( previous64 & ~sample64) & mask64;
+wire [63:0] high_bits=sample64 & mask64;
+wire [63:0] low_bits=(~sample64) & mask64;
+wire [63:0] match_bits=~((sample64 ^ value64) & mask64);
+integer group_index;
 
 wire output_slot = !pending_valid || packed_ready;
 wire [127:0] sample_insert =
-    pack_data | ({96'd0,sample_pipe} << (pack_count*32));
+    pack_data | ({{(128-SAMPLE_WIDTH){1'b0}},decision_sample}
+                 << (pack_count*SAMPLE_WIDTH));
 
 assign packed_data = pending_data;
 assign packed_valid = pending_valid;
@@ -87,24 +95,50 @@ always @(posedge clk) begin
         armed<=0;triggered<=0;done<=0;overflow<=0;
         retained_samples<=0;pack_data<=0;pack_count<=0;
         pending_data<=0;pending_valid<=0;previous<=0;
-        sample_pipe<=0;sample_pipe_valid<=0;trigger_pipe<=0;
+        sample_pipe<=0;sample_pipe_valid<=0;
+        decision_sample<=0;decision_valid<=0;trigger_pipe<=0;
+        rise_partial<=0;fall_partial<=0;high_partial<=0;
+        low_partial<=0;match_partial<=0;
         pre_available<=0;pre_post_remaining<=0;
         post_remaining<=0;abort_pending<=0;
     end else if (arm) begin
         armed<=1;triggered<=0;done<=0;overflow<=0;
         retained_samples<=0;pack_data<=0;pack_count<=0;
         pending_valid<=0;previous<=0;sample_pipe_valid<=0;
+        decision_valid<=0;
         trigger_pipe<=0;pre_available<=0;
         pre_post_remaining<=capture_depth-1'b1;
         post_remaining<=0;abort_pending<=0;
     end else begin
         if(sample_pipe_valid)
             sample_pipe_valid<=0;
+        if(decision_valid)
+            decision_valid<=0;
+        if(sample_pipe_valid)begin
+            decision_sample<=sample_pipe;
+            decision_valid<=1;
+            case(trigger_mode)
+             0:trigger_pipe<=1'b1;
+             1:trigger_pipe<=|rise_partial;
+             2:trigger_pipe<=|fall_partial;
+             3:trigger_pipe<=|rise_partial|(|fall_partial);
+             4:trigger_pipe<=|high_partial;
+             5:trigger_pipe<=|low_partial;
+             6:trigger_pipe<=&match_partial;
+             default:trigger_pipe<=1'b0;
+            endcase
+        end
         if(armed && sample_valid)begin
             sample_pipe<=sample_in;
-            trigger_pipe<=trigger_now;
             previous<=sample_in;
             sample_pipe_valid<=1;
+            for(group_index=0;group_index<8;group_index=group_index+1)begin
+                rise_partial[group_index]<=|rise_bits[group_index*8 +: 8];
+                fall_partial[group_index]<=|fall_bits[group_index*8 +: 8];
+                high_partial[group_index]<=|high_bits[group_index*8 +: 8];
+                low_partial[group_index]<=|low_bits[group_index*8 +: 8];
+                match_partial[group_index]<=&match_bits[group_index*8 +: 8];
+            end
         end
         // A stop is represented by a final (possibly empty) beat so the DDR
         // domain can drain the FIFO and acknowledge a precise boundary.
@@ -119,7 +153,7 @@ always @(posedge clk) begin
             abort_pending<=1'b0;
         end
 
-        if (armed && sample_pipe_valid && !(stop && armed)) begin
+        if (armed && decision_valid && !(stop && armed)) begin
             if (retained_samples < capture_depth)
                 retained_samples <= retained_samples+1'b1;
 
@@ -134,8 +168,8 @@ always @(posedge clk) begin
                     emit_word(sample_insert,pack_count+1'b1,1'b1);
                 end else begin
                     post_remaining<=pre_post_remaining;
-                    if (pack_count==3)
-                        emit_word(sample_insert,3'd4,1'b0);
+                    if (pack_count==SAMPLES_PER_BEAT-1)
+                        emit_word(sample_insert,SAMPLES_PER_BEAT,1'b0);
                     else begin
                         pack_data<=sample_insert;
                         pack_count<=pack_count+1'b1;
@@ -148,8 +182,8 @@ always @(posedge clk) begin
                     emit_word(sample_insert,pack_count+1'b1,1'b1);
                 end else begin
                     post_remaining<=post_remaining-1'b1;
-                    if (pack_count==3)
-                        emit_word(sample_insert,3'd4,1'b0);
+                    if (pack_count==SAMPLES_PER_BEAT-1)
+                        emit_word(sample_insert,SAMPLES_PER_BEAT,1'b0);
                     else begin
                         pack_data<=sample_insert;
                         pack_count<=pack_count+1'b1;
@@ -161,8 +195,8 @@ always @(posedge clk) begin
                     if(pre_post_remaining!=0)
                         pre_post_remaining<=pre_post_remaining-1'b1;
                 end
-                if (pack_count==3)
-                    emit_word(sample_insert,3'd4,1'b0);
+                if (pack_count==SAMPLES_PER_BEAT-1)
+                    emit_word(sample_insert,SAMPLES_PER_BEAT,1'b0);
                 else begin
                     pack_data<=sample_insert;
                     pack_count<=pack_count+1'b1;

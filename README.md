@@ -1,25 +1,24 @@
 # A7LA
 
-A 32-channel Ethernet logic analyzer for the MicroPhase A7-LITE
+A 32/64-channel Ethernet logic analyzer for the MicroPhase A7-LITE
 XC7A35T-FGG484 board. Development uses volatile JTAG loading only; no command
 in this repository erases or writes QSPI flash.
 
 ## Fixed hardware assignment
 
 - Logic inputs CH1..CH32: J10 pins 1-10, 13-28, 31-36.
+- Logic inputs CH33..CH64: J11 pins 1-10, 13-28, 31-36 in the experimental
+  64-channel image.
 - PWM1..PWM4: J10 pins 47-50.
 - Network: on-board RTL8211E RGMII PHY, `192.168.7.2`, UDP 47000/47001.
 - Deep storage: on-board 512 MiB x16 DDR3.
 
-The FPGA pin map, clock, JTAG, RGMII control protocol, all four PWM outputs,
-BRAM capture, RLE and incremental Stream have been verified on the connected
-board. Both compact and DDR system images are timing-clean. With the JTAG and
-UART USB-C ports connected directly to the computer, the DDR system starts and
-calibrates reliably. A full 512 MiB address-dependent write/read test passed
-with zero errors, as did 1,048,576-sample, 32-channel Buffer captures at 100
-and 200 MS/s. Full-width 20 MS/s Stream passed its 60-second gate with zero
-application, protocol, NIC or kernel UDP loss. See the evidence documents for
-the exact measurements and the earlier USB hub power boundary.
+The production 32-channel image and the experimental 64-channel image have
+both been exercised on the connected board. The latter uses a `-3` timing
+target and DDR3-1066 even though the fitted FPGA is marked `-2`, so it is an
+explicit overclock rather than a production speed-grade guarantee. It passed
+100 consecutive 64-channel, 200 MSa/s, full-512-MiB captures with zero
+reported overflow. See the evidence documents for exact results.
 
 ## Reproducible checks
 
@@ -30,6 +29,7 @@ make core-test     # Vivado xsim RTL regressions
 make validation-bit
 make ethernet-bit
 make system-bit     # Full system, including the DDR capture engine
+make system64-1066-bit  # Experimental -3 target, DDR3-1066, 64 channels
 make ddr3-full-test-program
 ```
 
@@ -68,6 +68,7 @@ on a capture directory without hardware:
 ```bash
 a7la pwm 1 1000000 50
 a7la capture run capture-dir --rate 100000000 --samples 4096 --rle
+a7la capture run capture64 --rate 200000000 --samples 1048576 --channels all
 a7la capture stream stream-dir --rate 20000000 --seconds 10
 a7la measure capture-dir 1
 a7la search capture-dir --channel 1 --edge rising
@@ -76,8 +77,9 @@ a7la export capture-dir trace.vcd --format vcd
 a7la decode capture-dir uart 1 115200
 ```
 
-Capture directories contain `manifest.json` and `samples.u32le`; interrupted
-streams can be retained with an explicit incomplete/loss record.
+Capture directories contain `manifest.json` and either `samples.u32le` or
+`samples.u64le`; interrupted streams can be retained with an explicit
+incomplete/loss record.
 
 See `docs/hardware-audit.md`, `docs/development-plan.md`, `docs/protocol.md`,
 and the source under `hw/`.

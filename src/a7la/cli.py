@@ -2,7 +2,8 @@ from __future__ import annotations
 import argparse,json,sys,shlex
 from pathlib import Path
 from .protocol import (Command,PwmConfig,DeviceInfo,DeviceStatus,CaptureConfig,
-                       TriggerMode,ENCODING_RAW32,ENCODING_RLE32)
+                       TriggerMode,ENCODING_RAW32,ENCODING_RAW64,
+                       ENCODING_RLE32)
 from .transport import UdpDevice
 from .capture import Capture
 from .device import finite_capture,stream_capture_to_directory
@@ -21,7 +22,7 @@ def parser():
   cp.add_argument('--rate',type=int,default=20_000_000 if name=='stream' else 100_000_000)
   cp.add_argument('--samples',type=int,default=4096);cp.add_argument('--channels',default='all')
   cp.add_argument('--trigger',choices=[x.name.lower() for x in TriggerMode],default='immediate')
-  cp.add_argument('--trigger-mask',type=lambda x:int(x,0),default=0xffffffff)
+  cp.add_argument('--trigger-mask',type=lambda x:int(x,0))
   cp.add_argument('--trigger-value',type=lambda x:int(x,0),default=0)
   cp.add_argument('--pretrigger',type=int,default=50);cp.add_argument('--rle',action='store_true')
   cp.add_argument('--overwrite',action='store_true')
@@ -38,13 +39,14 @@ def parser():
 
 def _device(args,cmd,payload=b''):
  with UdpDevice(args.host) as dev:return dev.request(cmd,payload)
-def _channel_mask(value):
- if value=='all':return 0xffffffff
+def _channel_mask(value,channel_count=32):
+ if value=='all':return (1<<channel_count)-1
  if value.startswith('0x'):return int(value,0)
  mask=0
  for item in value.split(','):
   channel=int(item)
-  if not 1<=channel<=32:raise SystemExit('channels must be 1..32')
+  if not 1<=channel<=channel_count:
+   raise SystemExit(f'channels must be 1..{channel_count}')
   mask|=1<<(channel-1)
  return mask
 def _session(host):
@@ -87,16 +89,23 @@ def main(argv=None):
  elif a.action=='stop':
   _device(a,Command.STOP);print('stopped')
  elif a.action=='capture':
-  cfg=CaptureConfig(a.rate,a.samples,_channel_mask(a.channels),
-      a.trigger_value,a.trigger_mask,TriggerMode[a.trigger.upper()],
-      a.pretrigger,ENCODING_RLE32 if a.rle else ENCODING_RAW32)
-  if a.capture_action=='stream' and a.rle:
-   raise SystemExit('incremental Stream currently uses raw32; omit --rle')
-  if a.capture_action=='stream' and a.rate>20_000_000:
-   raise SystemExit('full-width Stream rate must be at most 20 MHz')
-  if a.capture_action=='stream' and a.seconds<=0:
-   raise SystemExit('stream duration must be greater than zero')
   with UdpDevice(a.host) as dev:
+   info=DeviceInfo.decode(dev.request(Command.INFO).payload)
+   mask=_channel_mask(a.channels,info.channels)
+   trigger_mask=(1<<info.channels)-1 if a.trigger_mask is None else a.trigger_mask
+   if mask>0xffffffff and a.rle:
+    raise SystemExit('64-channel buffer currently uses raw64; omit --rle')
+   encoding=(ENCODING_RLE32 if a.rle else
+             ENCODING_RAW64 if mask>0xffffffff else ENCODING_RAW32)
+   cfg=CaptureConfig(a.rate,a.samples,mask,a.trigger_value,trigger_mask,
+       TriggerMode[a.trigger.upper()],a.pretrigger,encoding)
+   if a.capture_action=='stream' and (
+       a.rle or mask>0xffffffff):
+    raise SystemExit('Stream supports raw32 channels 1..32 only')
+   if a.capture_action=='stream' and a.rate>20_000_000:
+    raise SystemExit('full-width Stream rate must be at most 20 MHz')
+   if a.capture_action=='stream' and a.seconds<=0:
+    raise SystemExit('stream duration must be greater than zero')
    if a.capture_action=='run':
     capture=finite_capture(dev,cfg)
     capture.save(a.output,a.overwrite)

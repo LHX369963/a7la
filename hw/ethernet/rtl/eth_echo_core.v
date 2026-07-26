@@ -36,6 +36,7 @@ module eth_echo_core #
     parameter TARGET = "GENERIC",
     parameter EXTERNAL_CAPTURE = 0,
     parameter DIAGNOSTIC_BEACON = 0,
+    parameter integer CHANNELS = 32,
     parameter [31:0] CAPABILITIES =
         EXTERNAL_CAPTURE ? 32'h0000001f : 32'h0000001b
 )
@@ -59,7 +60,7 @@ module eth_echo_core #
     input  wire       btnr,
     input  wire       btnc,
     input  wire [7:0] sw,
-    input  wire [31:0] logic_inputs,
+    input  wire [63:0] logic_inputs,
     output wire [7:0] led,
     output wire [3:0] pwm_out,
     input  wire [31:0] status_flags,
@@ -70,9 +71,9 @@ module eth_echo_core #
     // backend and may leave these inputs tied low.
     output wire [31:0] backend_sample_rate,
     output wire [31:0] backend_depth,
-    output wire [31:0] backend_channel_mask,
-    output wire [31:0] backend_trigger_value,
-    output wire [31:0] backend_trigger_mask,
+    output wire [63:0] backend_channel_mask,
+    output wire [63:0] backend_trigger_value,
+    output wire [63:0] backend_trigger_mask,
     output wire [2:0]  backend_trigger_mode,
     output wire [7:0]  backend_pretrigger_percent,
     output wire        backend_arm_pulse,
@@ -83,7 +84,7 @@ module eth_echo_core #
     input  wire        backend_triggered,
     input  wire        backend_done,
     input  wire [31:0] backend_sample_count,
-    input  wire [31:0] backend_read_data,
+    input  wire [63:0] backend_read_data,
     input  wire        backend_read_valid,
 
     /*
@@ -279,14 +280,16 @@ wire [7:0] ep_tx_data;
 wire [3:0] pwm_enable_cfg, pwm_strobe;
 wire [127:0] pwm_period_cfg, pwm_high_cfg;
 wire stop_pulse;
-wire [31:0] cap_sample_rate,cap_depth,cap_channel_mask,cap_trigger_value,cap_trigger_mask;
+wire [31:0] cap_sample_rate,cap_depth;
+wire [63:0] cap_channel_mask,cap_trigger_value,cap_trigger_mask;
 wire [31:0] cap_read_index;
 wire cap_read_req;
 wire [2:0] cap_trigger_mode;
 wire [7:0] cap_pretrigger_percent;
 wire cap_arm_pulse;
 wire cap_armed,cap_triggered,cap_done,cap_read_valid;
-wire [31:0] cap_sample_count,cap_read_data;
+wire [31:0] cap_sample_count;
+wire [63:0] cap_read_data;
 wire [31:0] stream_sample_data;
 wire stream_sample_valid,stream_sample_ready;
 wire stream_start_pulse,stream_stop_pulse,stream_active,stream_overflow;
@@ -297,9 +300,13 @@ wire [1:0] stream_full_ready_debug;
 wire stream_block_ready_debug;
 
 a7la_control #(
- .CAPABILITIES(CAPABILITIES),
- .MAX_CAPTURE_DEPTH(EXTERNAL_CAPTURE ? 32'd134217728 : 32'd4096),
- .CAPTURE_ALIGNMENT(EXTERNAL_CAPTURE ? 32'd4 : 32'd1)
+	 .CAPABILITIES(CAPABILITIES),
+	 .MAX_CAPTURE_DEPTH(EXTERNAL_CAPTURE && CHANNELS==64 ?
+	                    32'd67108864 :
+	                    EXTERNAL_CAPTURE ? 32'd134217728 : 32'd4096),
+	 .CAPTURE_ALIGNMENT(EXTERNAL_CAPTURE && CHANNELS==64 ? 32'd2 :
+	                    EXTERNAL_CAPTURE ? 32'd4 : 32'd1),
+	 .CHANNELS(CHANNELS)
 ) control (
  .clk(clk),.rst(rst),
  .rx_hdr_valid(rx_udp_hdr_valid),.rx_hdr_ready(ep_rx_hdr_ready),
@@ -340,8 +347,8 @@ pwm_bank pwm (
 
 stream_sampler incremental_sampler(
  .ctrl_clk(clk),.ctrl_rst(rst),.sample_clk(sample_clk),
- .sample_rst(sample_rst),.logic_inputs(logic_inputs),
- .cfg_sample_rate(cap_sample_rate),.cfg_channel_mask(cap_channel_mask),
+	 .sample_rst(sample_rst),.logic_inputs(logic_inputs[31:0]),
+	 .cfg_sample_rate(cap_sample_rate),.cfg_channel_mask(cap_channel_mask[31:0]),
  .start_pulse(stream_start_pulse),.stop_pulse(stream_stop_pulse),
  .data(stream_sample_data),.valid(stream_sample_valid),
  .ready(stream_sample_ready),.overflow(stream_overflow),
@@ -367,19 +374,22 @@ generate if(EXTERNAL_CAPTURE) begin: external_capture
     assign cap_read_data=backend_read_data;
     assign cap_read_valid=backend_read_valid;
 end else begin: local_capture
+    wire [31:0] local_read_data;
     bram_capture_backend backend(
         .ctrl_clk(clk),.ctrl_rst(rst),.sample_clk(sample_clk),
-        .sample_rst(sample_rst),.logic_inputs(logic_inputs),
+        .sample_rst(sample_rst),.logic_inputs(logic_inputs[31:0]),
         .cfg_sample_rate(cap_sample_rate),.cfg_depth(cap_depth),
-        .cfg_channel_mask(cap_channel_mask),
-        .cfg_trigger_value(cap_trigger_value),.cfg_trigger_mask(cap_trigger_mask),
+        .cfg_channel_mask(cap_channel_mask[31:0]),
+        .cfg_trigger_value(cap_trigger_value[31:0]),
+        .cfg_trigger_mask(cap_trigger_mask[31:0]),
         .cfg_trigger_mode(cap_trigger_mode),
         .cfg_pretrigger_percent(cap_pretrigger_percent),
         .arm_pulse(cap_arm_pulse),.stop_pulse(stop_pulse),
         .read_req(cap_read_req),.read_index(cap_read_index),
-        .read_data(cap_read_data),.read_valid(cap_read_valid),
+        .read_data(local_read_data),.read_valid(cap_read_valid),
         .armed(cap_armed),.triggered(cap_triggered),.done(cap_done),
         .sample_count(cap_sample_count));
+    assign cap_read_data={32'd0,local_read_data};
 end endgenerate
 
 assign rx_udp_hdr_ready = ep_rx_hdr_ready;

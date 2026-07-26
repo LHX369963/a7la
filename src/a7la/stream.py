@@ -1,7 +1,9 @@
 """Sequence-aware reconstruction of finite and interrupted sample streams."""
 from __future__ import annotations
 import struct
-from .protocol import DataBlock,ENCODING_RAW32,ENCODING_RLE32,ProtocolError
+from .protocol import (
+    DataBlock,ENCODING_RAW32,ENCODING_RAW64,ENCODING_RLE32,ProtocolError,
+)
 from .capture import Capture
 
 class CaptureAssembler:
@@ -22,6 +24,7 @@ class CaptureAssembler:
     if not allow_partial:raise ProtocolError(f'sample gap at {offset}')
     if at>offset:samples += [0]*(at-offset)
    if b.encoding==ENCODING_RAW32:values=[x[0] for x in struct.iter_unpack('<I',b.data)]
+   elif b.encoding==ENCODING_RAW64:values=[x[0] for x in struct.iter_unpack('<Q',b.data)]
    elif b.encoding==ENCODING_RLE32:
     values=[]
     for value,count in struct.iter_unpack('<II',b.data):

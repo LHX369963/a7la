@@ -23,6 +23,15 @@ class CaptureTests(unittest.TestCase):
   bits += [1]*10
   c=Capture(100000,1,bits)
   self.assertEqual(uart(c,1,10000)[0].value,0xA5)
+ def test_64_channel_roundtrip(self):
+  mask=0xffffffffffffffff
+  samples=[0,1<<63,0xffffffffffffffff]
+  c=Capture(200_000_000,mask,samples)
+  with tempfile.TemporaryDirectory() as d:
+   c.save(d)
+   self.assertEqual(Capture.load(d).samples,samples)
+   self.assertTrue((Path(d)/'samples.u64le').exists())
+   self.assertEqual(Capture.load(d).channel(64),[0,1,1])
  def test_sigrok_export(self):
   c=Capture(1_000_000,3,[0,1,3,2])
   with tempfile.TemporaryDirectory() as d:

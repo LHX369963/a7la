@@ -4,16 +4,20 @@ reg clk=0,rst=1; always #4 clk=~clk;
 reg rhv=0,rv=0,rl=0,ru=0;reg[31:0]rip=32'hc0a80701;reg[15:0]rsp=50000,rdp=47000,rlen=0;reg[7:0]rd=0;
 wire rhr,rr,thv,tv,tl;reg thr=1,tr=1;wire[31:0]tip;wire[15:0]tdp,tsp,tlen;wire[7:0]td;
 wire[3:0]pen,pstrobe;wire[127:0]periods,highs;wire stop;
-wire[31:0]crate,cdepth,cmask,ctvalue,ctmask,crindex;wire[2:0]ctmode;wire[7:0]cpre;wire carm;
+	wire[31:0]crate,cdepth,crindex;wire[63:0]cmask,ctvalue,ctmask;
+	wire[2:0]ctmode;wire[7:0]cpre;wire carm;
 wire crreq;
-wire[31:0]crdata=dut.cap_encoding ?
-                   (crindex<3 ? 32'h11111111 : 32'h22222222) :
-                   32'h89abcdef+crindex;
+	wire[63:0]crdata=dut.cap_encoding==2 ?
+	                   (64'h8000000000000000|crindex) :
+	                   dut.cap_encoding ?
+	                   (crindex<3 ? 64'h11111111 : 64'h22222222) :
+	                   64'h89abcdef+crindex;
 reg crvalid=0;reg[2:0]crdelay=0;
 wire sready,sstart,sstop,sactive;
 reg sv=0;reg[31:0]sd=0;
-reg[7:0] response[0:2047];integer count=0,i;reg[511:0] request;reg[31:0] crc,got_crc;
-a7la_control dut(.clk(clk),.rst(rst),.rx_hdr_valid(rhv),.rx_hdr_ready(rhr),
+	reg[7:0] response[0:2047];integer count=0,i;reg[639:0] request;reg[31:0] crc,got_crc;
+	a7la_control #(.CHANNELS(64)) dut(
+	 .clk(clk),.rst(rst),.rx_hdr_valid(rhv),.rx_hdr_ready(rhr),
  .rx_source_ip(rip),.rx_source_port(rsp),.rx_dest_port(rdp),.rx_udp_length(rlen),
  .rx_data(rd),.rx_valid(rv),.rx_ready(rr),.rx_last(rl),.rx_user(ru),
  .tx_hdr_valid(thv),.tx_hdr_ready(thr),.tx_dest_ip(tip),.tx_dest_port(tdp),
@@ -53,10 +57,11 @@ task send_request;input integer n;integer j;begin
    @(negedge clk);rd=request[(n-1-j)*8 +: 8];rv=1;rl=(j==n-1);@(posedge clk);
  end
  @(negedge clk);rv=0;rl=0;rd=0;
- count=0;i=0;while(!thv && i<200)begin i=i+1;@(posedge clk);end
+	 count=0;i=0;while(!thv && i<400)begin i=i+1;@(posedge clk);end
  if(!thv)begin
-   $display("response timeout state=%0d index=%0d expected=%0d crc=%08x stored=%08x",
-            dut.state,dut.rx_index,dut.expected_bytes,~dut.request_crc,
+	   $display("response timeout state=%0d rx=%0d crc_index=%0d total=%0d payload=%0d expected=%0d crc=%08x stored=%08x",
+	            dut.state,dut.rx_index,dut.crc_index,dut.response_total,
+	            dut.response_payload_len,dut.expected_bytes,~dut.request_crc,
             {dut.rx_mem[24],dut.rx_mem[25],dut.rx_mem[26],dut.rx_mem[27]});
    $fatal;
  end
@@ -82,7 +87,7 @@ initial begin
  request=256'h41374c410101000011223344000000050002000000000000445621dc00000000;
  send_request(32);validate_response(64,16'd2);
  if({response[32],response[33],response[34],response[35]}!=32'h41374c41 ||
-    response[40]!=32 || {response[44],response[45],response[46],response[47]}!=125000000) $fatal;
+	    response[40]!=64 || {response[44],response[45],response[46],response[47]}!=125000000) $fatal;
 
  request=352'h41374c41010100000000000100000006001000000000000c3da50ace0000000002010000000003e8000000fa;
  send_request(44);validate_response(32,16'd16);
@@ -187,7 +192,30 @@ initial begin
 	 crc=32'hffffffff;
 	 for(i=0;i<count;i=i+1)crc=crcbyte(crc,(i>=24&&i<=27)?0:response[i]);
 	 got_crc={response[24],response[25],response[26],response[27]};
-	 if(got_crc != ~crc)$fatal(1,"stream terminator CRC");
-	 $display("A7LA_CONTROL_TB_OK");$finish;
+		 if(got_crc != ~crc)$fatal(1,"stream terminator CRC");
+
+		 // Configure all 64 channels at 200 MS/s and verify RAW64 metadata and
+		 // little-endian samples, including CH64 in the high bit.
+		 request=544'h41374c41010100000000000100000011002400000000002431bb5518000000000bebc20000000004ffffffffffffffff8000000000000000ffffffffffffffff01320200;
+		 send_request(68);validate_response(32,16'd36);
+		 if(crate!=200_000_000||cdepth!=4||
+		    cmask!=64'hffffffffffffffff||ctmask!=64'hffffffffffffffff||
+		    dut.cap_encoding!=2)$fatal(1,"invalid 64-channel config");
+		 request=256'h41374c4101010000000000010000001200210000000000009ac2ea7000000000;
+		 send_request(32);validate_response(36,16'd33);
+		 if({response[32],response[33],response[34],response[35]}!=4)$fatal;
+		 request=352'h41374c41010100000000000100000013002200000000000c038002a200000000000000040000000000000000;
+		 send_request(44);validate_response(96,16'd34);
+		 if(response[48]!=8'hff||response[55]!=8'hff||
+		    response[56]!=2||
+		    {response[60],response[61],response[62],response[63]}!=4||
+		    {response[64],response[65],response[66],response[67],
+		     response[68],response[69],response[70],response[71]}!=
+		    64'h0000000000000080||
+		    {response[88],response[89],response[90],response[91],
+		     response[92],response[93],response[94],response[95]}!=
+		    64'h0300000000000080)
+		   $fatal(1,"invalid RAW64 response");
+		 $display("A7LA_CONTROL_TB_OK");$finish;
 end
 endmodule

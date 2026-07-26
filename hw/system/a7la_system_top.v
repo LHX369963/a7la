@@ -6,7 +6,7 @@ module a7la_system_top #(
     parameter integer DIAGNOSTIC_BEACON = 0
 ) (
     input wire clk_50mhz,
-    input wire [31:0] la_in,
+    input wire [63:0] la_in,
     output wire [3:0] pwm_out,
     output wire ETH_nRST, output wire ETH_MDC, inout wire ETH_MDIO,
     input wire ETH_RXCK, input wire ETH_RXCTL, input wire [3:0] ETH_RXD,
@@ -131,16 +131,20 @@ always @(posedge clk125) begin
    ddr_calib_timeout<=ddr_calib_timeout+1'b1;
  end
 end
-wire [31:0] core_status={28'd0,ddr_error_sync[1],ddr_done_sync[1],mdio_reg1[2],1'b1};
-wire [31:0] backend_sample_rate,backend_depth,backend_channel_mask;
-wire [31:0] backend_trigger_value,backend_trigger_mask,backend_read_index;
+wire [31:0] backend_sample_rate,backend_depth,backend_read_index;
+wire [63:0] backend_channel_mask;
+wire [63:0] backend_trigger_value,backend_trigger_mask;
 wire [2:0] backend_trigger_mode;
 wire [7:0] backend_pretrigger_percent;
 wire backend_arm_pulse,backend_stop_pulse,backend_read_req;
 wire backend_armed,backend_triggered,backend_done,backend_error;
-wire [31:0] backend_sample_count,backend_read_data;
+wire [31:0] backend_sample_count;
+wire [63:0] backend_read_data;
 wire backend_read_valid;
+wire [31:0] core_status={26'd0,backend_error,1'b0,ddr_error_sync[1],
+                         ddr_done_sync[1],mdio_reg1[2],1'b1};
 eth_echo_core #(.TARGET("XILINX"),.EXTERNAL_CAPTURE(1),
+ .CHANNELS(64),
  .DIAGNOSTIC_BEACON(DIAGNOSTIC_BEACON),
  .CAPABILITIES(32'h0000001f)) core(
  .clk(clk125),.clk90(clk125_90),.rst(core_rst),.sample_clk(clk200),.sample_rst(rst200),
@@ -163,7 +167,7 @@ eth_echo_core #(.TARGET("XILINX"),.EXTERNAL_CAPTURE(1),
  .phy_reset_n(ETH_nRST),.phy_int_n(1'b1),.phy_pme_n(1'b1),
  .uart_rxd(1'b1),.uart_txd());
 
-ddr_capture_engine capture_engine(
+ddr_capture_engine #(.SAMPLE_WIDTH(64)) capture_engine(
  .ctrl_clk(clk125),.ctrl_rst(core_rst),.sample_clk(clk200),
  .sample_rst(rst200),.mem_clk(ddr_user_clk),.mem_rst(ddr_user_rst),
  .mem_init_done(ddr_init_done),.logic_inputs(la_in),

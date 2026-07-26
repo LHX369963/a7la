@@ -23,6 +23,7 @@ build-python/
 *.sim/
 .Xil/
 hw/**/build/
+hw/**/build-*/
 hw/**/build-*.log
 
 # Generated FPGA artifacts
@@ -37,6 +38,7 @@ hw/**/build-*.log
 
 # Captures and local configuration
 captures/
+evidence/capture*/
 *.pcap
 *.pcapng
 .env

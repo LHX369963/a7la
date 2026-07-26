@@ -7,7 +7,9 @@
 // sample_clk owns the 32-channel sampler/trigger/packer, and mem_clk owns the
 // LiteDRAM AXI port.  Configuration buses are held stable by the control
 // endpoint while toggle synchronizers carry the three commands.
-module ddr_capture_engine (
+module ddr_capture_engine #(
+    parameter integer SAMPLE_WIDTH = 32
+) (
     input  wire         ctrl_clk,
     input  wire         ctrl_rst,
     input  wire         sample_clk,
@@ -15,13 +17,13 @@ module ddr_capture_engine (
     input  wire         mem_clk,
     input  wire         mem_rst,
     input  wire         mem_init_done,
-    input  wire [31:0]  logic_inputs,
+    input  wire [SAMPLE_WIDTH-1:0] logic_inputs,
 
     input  wire [31:0]  cfg_sample_rate,
     input  wire [31:0]  cfg_depth,
-    input  wire [31:0]  cfg_channel_mask,
-    input  wire [31:0]  cfg_trigger_value,
-    input  wire [31:0]  cfg_trigger_mask,
+    input  wire [SAMPLE_WIDTH-1:0] cfg_channel_mask,
+    input  wire [SAMPLE_WIDTH-1:0] cfg_trigger_value,
+    input  wire [SAMPLE_WIDTH-1:0] cfg_trigger_mask,
     input  wire [2:0]   cfg_trigger_mode,
     input  wire [7:0]   cfg_pretrigger_percent,
     input  wire         arm_pulse,
@@ -34,7 +36,7 @@ module ddr_capture_engine (
     output wire         done,
     output wire         error,
     output wire [31:0]  sample_count,
-    output reg  [31:0]  read_data,
+    output reg  [SAMPLE_WIDTH-1:0] read_data,
     output reg          read_valid,
 
     output wire [28:0]  m_axi_awaddr,
@@ -94,8 +96,8 @@ endfunction
 // Sample-domain command/configuration pipeline.
 (* ASYNC_REG = "TRUE" *) reg [2:0] sample_arm_sync=0,sample_stop_sync=0;
 reg [31:0] sample_depth=4;
-reg [31:0] sample_mask=32'hffffffff;
-reg [31:0] sample_trigger_value=0,sample_trigger_mask=0;
+reg [SAMPLE_WIDTH-1:0] sample_mask={SAMPLE_WIDTH{1'b1}};
+reg [SAMPLE_WIDTH-1:0] sample_trigger_value=0,sample_trigger_mask=0;
 reg [2:0] sample_trigger_mode=0;
 reg [39:0] pre_product=0;
 reg [39:0] pre_quotient=0;
@@ -114,7 +116,7 @@ always @(posedge sample_clk) begin
     frontend_arm<=0;
     if(sample_rst)begin
         sample_arm_sync<=0;sample_stop_sync<=0;sample_depth<=4;
-        sample_mask<=32'hffffffff;sample_trigger_value<=0;
+        sample_mask<={SAMPLE_WIDTH{1'b1}};sample_trigger_value<=0;
         sample_trigger_mask<=0;sample_trigger_mode<=0;pre_product<=0;
         pre_quotient<=0;pre_remainder<=0;pre_div_bit<=0;
         pre_div_active<=0;sample_pre_count<=0;
@@ -174,7 +176,7 @@ sample_tick tickgen(
     .clk(sample_clk),.rst(sample_rst),.cfg_strobe(sample_arm_event),
     .cfg_divider(sample_divider(cfg_sample_rate)),.tick(sample_tick_enable),
     .active_divider(active_sample_divider));
-(* IOB = "TRUE" *) reg [31:0] sampled_inputs=0;
+(* IOB = "TRUE" *) reg [SAMPLE_WIDTH-1:0] sampled_inputs=0;
 always @(posedge sample_clk) begin
     if(sample_rst)sampled_inputs<=0;
     else if(sample_tick_enable)sampled_inputs<=logic_inputs;
@@ -184,7 +186,7 @@ wire frontend_armed,frontend_triggered,frontend_done,frontend_overflow;
 wire [31:0] frontend_retained;
 wire [131:0] packed_data;
 wire packed_valid,packed_ready;
-ddr_capture_frontend frontend(
+ddr_capture_frontend #(.SAMPLE_WIDTH(SAMPLE_WIDTH)) frontend(
     .clk(sample_clk),.rst(sample_rst),.arm(frontend_arm),
     .stop(frontend_stop),.sample_in(sampled_inputs&sample_mask),
     .sample_valid(sample_tick_enable),.trigger_mask(sample_trigger_mask),
@@ -248,9 +250,10 @@ axis_async_fifo #(
     .m_status_good_frame());
 
 wire dma_active,dma_done,dma_error,dma_read_valid;
-wire [31:0] dma_captured,dma_read_data;
+wire [31:0] dma_captured;
+wire [SAMPLE_WIDTH-1:0] dma_read_data;
 wire [24:0] logical_start_word;
-ddr_capture_dma dma(
+ddr_capture_dma #(.SAMPLE_WIDTH(SAMPLE_WIDTH)) dma(
     .clk(mem_clk),.rst(mem_rst),.init_done(mem_init_done),.arm(dma_arm),
     .capture_depth(mem_depth),.stream_data(fifo_data),
     .stream_valid(fifo_valid),.stream_ready(fifo_ready),
@@ -285,7 +288,8 @@ end
 (* ASYNC_REG = "TRUE" *) reg [1:0] armed_sync=0,triggered_sync=0;
 (* ASYNC_REG = "TRUE" *) reg [1:0] done_sync=0,error_sync=0;
 (* ASYNC_REG = "TRUE" *) reg [2:0] read_ack_sync=0;
-reg [31:0] count_meta=0,count_sync=0,read_meta=0;
+reg [31:0] count_meta=0,count_sync=0;
+reg [SAMPLE_WIDTH-1:0] read_meta=0;
 always @(posedge ctrl_clk) begin
     if(ctrl_rst)begin
         armed_sync<=0;triggered_sync<=0;done_sync<=0;error_sync<=0;

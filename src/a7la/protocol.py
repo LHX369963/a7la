@@ -40,6 +40,7 @@ class Command(IntEnum):
     CAPTURE_ARM = 33
     CAPTURE_READ = 34
     CAPTURE_RETRY = 35
+    CAPTURE_CONFIG64 = 36
     STREAM_START = 40
     STREAM_STOP = 41
 
@@ -96,6 +97,7 @@ PWM_SET = struct.Struct("!BBHII")  # channel, enable, reserved, period, high
 INFO = struct.Struct("!IHHBBHIIQI")
 STATUS = struct.Struct("!IIIIIIII")
 CAPTURE_CONFIG = struct.Struct("!IIIIIBBBB")
+CAPTURE_CONFIG64 = struct.Struct("!IIQQQBBBB")
 # sample_hz, depth, channel_mask, trigger_value, trigger_mask,
 # trigger_mode, pretrigger_percent, encoding
 
@@ -188,6 +190,7 @@ class DeviceStatus:
             "ddr_calibrated": bool(self.flags & 4),
             "capture_active": bool(self.flags & 8),
             "capture_done": bool(self.flags & 16),
+            "capture_error": bool(self.flags & 32),
             "pwm_enable_mask": self.pwm_enable,
             "capture_id": self.capture_id,
             "captured_samples": self.captured_samples,
@@ -197,8 +200,10 @@ class DeviceStatus:
         }
 
 DATA_META = struct.Struct("!IQIIB3xI")
+DATA_META64 = struct.Struct("!IQIQB3xI")
 ENCODING_RAW32 = 0
 ENCODING_RLE32 = 1
+ENCODING_RAW64 = 2
 
 @dataclass(frozen=True, slots=True)
 class DataBlock:
@@ -211,7 +216,8 @@ class DataBlock:
     data: bytes
 
     def encode(self) -> bytes:
-        if self.encoding not in (ENCODING_RAW32, ENCODING_RLE32):
+        if self.encoding not in (
+                ENCODING_RAW32, ENCODING_RLE32, ENCODING_RAW64):
             raise ProtocolError("unknown sample encoding")
         if not 0 <= self.capture_id <= 0xFFFFFFFF:
             raise ProtocolError("invalid capture ID")
@@ -219,11 +225,13 @@ class DataBlock:
             raise ProtocolError("invalid sample offset")
         if not 0 <= self.sample_rate <= 0xFFFFFFFF:
             raise ProtocolError("invalid sample rate")
-        if not 0 <= self.channel_mask <= 0xFFFFFFFF:
+        if not 0 <= self.channel_mask <= 0xFFFFFFFFFFFFFFFF:
             raise ProtocolError("invalid channel mask")
         if not 0 <= self.sample_count <= 0xFFFFFFFF:
             raise ProtocolError("invalid sample count")
         if self.encoding == ENCODING_RAW32 and len(self.data) != 4*self.sample_count:
+            raise ProtocolError("raw sample length mismatch")
+        if self.encoding == ENCODING_RAW64 and len(self.data) != 8*self.sample_count:
             raise ProtocolError("raw sample length mismatch")
         if self.encoding == ENCODING_RLE32:
             if len(self.data) % 8:
@@ -235,15 +243,21 @@ class DataBlock:
                 decoded += count
             if decoded != self.sample_count:
                 raise ProtocolError("RLE sample count mismatch")
-        return DATA_META.pack(self.capture_id, self.sample_offset,
-                              self.sample_rate, self.channel_mask,
-                              self.encoding, self.sample_count) + self.data
+        metadata = DATA_META64 if self.encoding == ENCODING_RAW64 else DATA_META
+        return metadata.pack(self.capture_id, self.sample_offset,
+                             self.sample_rate, self.channel_mask,
+                             self.encoding, self.sample_count) + self.data
 
     @classmethod
     def decode(cls, payload: bytes) -> "DataBlock":
-        if len(payload) < DATA_META.size: raise ProtocolError("truncated data metadata")
-        fields = DATA_META.unpack_from(payload)
-        block = cls(*fields, payload[DATA_META.size:])
+        if len(payload) < DATA_META.size:
+            raise ProtocolError("truncated data metadata")
+        # RAW64 places its encoding byte at offset 24.  A legacy block's byte
+        # 24 is the high byte of its per-datagram sample count, always zero.
+        is_raw64 = len(payload) >= DATA_META64.size and payload[24] == ENCODING_RAW64
+        metadata = DATA_META64 if is_raw64 else DATA_META
+        fields = metadata.unpack_from(payload)
+        block = cls(*fields, payload[metadata.size:])
         block.encode()
         return block
 
@@ -270,23 +284,52 @@ class CaptureConfig:
             ("trigger value", self.trigger_value),
             ("trigger mask", self.trigger_mask),
         ):
-            if not 0 <= value <= 0xffffffff:
+            if not 0 <= value <= 0xffffffffffffffff:
                 raise ProtocolError(f"invalid {name}")
         try:
             mode = TriggerMode(self.trigger_mode)
         except ValueError as exc:
             raise ProtocolError("invalid trigger mode") from exc
         if not 0 <= self.pretrigger_percent <= 100: raise ProtocolError("invalid pretrigger percentage")
-        if self.encoding not in (ENCODING_RAW32, ENCODING_RLE32):
+        if self.encoding not in (
+                ENCODING_RAW32, ENCODING_RLE32, ENCODING_RAW64):
             raise ProtocolError("unknown sample encoding")
-        return CAPTURE_CONFIG.pack(self.sample_rate,self.depth,self.channel_mask,
+        use_64 = (
+            self.encoding == ENCODING_RAW64 or
+            max(self.channel_mask,self.trigger_value,self.trigger_mask) >
+            0xffffffff
+        )
+        if use_64:
+            if self.encoding != ENCODING_RAW64:
+                raise ProtocolError("64-channel capture requires raw64 encoding")
+            return CAPTURE_CONFIG64.pack(
+                self.sample_rate,self.depth,self.channel_mask,
+                self.trigger_value,self.trigger_mask,int(mode),
+                self.pretrigger_percent,self.encoding,0)
+        return CAPTURE_CONFIG.pack(
+            self.sample_rate,self.depth,self.channel_mask,
             self.trigger_value,self.trigger_mask,int(mode),
             self.pretrigger_percent,self.encoding,0)
 
+    @property
+    def command(self) -> Command:
+        return (Command.CAPTURE_CONFIG64
+                if len(self.encode()) == CAPTURE_CONFIG64.size
+                else Command.CAPTURE_CONFIG)
+
     @classmethod
     def decode(cls,payload):
-        if len(payload)!=CAPTURE_CONFIG.size:raise ProtocolError("invalid capture configuration")
-        rate,depth,mask,value,tmask,mode,pre,enc,res=CAPTURE_CONFIG.unpack(payload)
+        if len(payload)==CAPTURE_CONFIG.size:
+            fields=CAPTURE_CONFIG.unpack(payload)
+            if fields[-2] == ENCODING_RAW64:
+                raise ProtocolError("raw64 requires 64-channel configuration")
+        elif len(payload)==CAPTURE_CONFIG64.size:
+            fields=CAPTURE_CONFIG64.unpack(payload)
+            if fields[-2] != ENCODING_RAW64:
+                raise ProtocolError("64-channel configuration requires raw64")
+        else:
+            raise ProtocolError("invalid capture configuration")
+        rate,depth,mask,value,tmask,mode,pre,enc,res=fields
         if res:raise ProtocolError("capture reserved byte is nonzero")
         try:
             result = cls(rate,depth,mask,value,tmask,TriggerMode(mode),pre,enc)

@@ -9,8 +9,9 @@ xvlog ../../rtl/*.v ../../../ddr3/axi_memtest.v \
  ../../../ethernet/rtl/mdio_scanner.v \
  ../../../../third_party/verilog-ethernet/lib/axis/rtl/axis_async_fifo.v
 for top in core_tb rle_tb axi_memtest_tb sample_tick_tb mdio_scanner_tb \
-           a7la_control_tb ddr_capture_frontend_tb ddr_capture_dma_tb \
-           ddr_capture_engine_tb stream_sampler_tb; do
+	           a7la_control_tb ddr_capture_frontend_tb ddr_capture_dma_tb \
+	           ddr_capture_frontend64_tb ddr_capture_dma64_tb \
+	           ddr_capture_engine_tb stream_sampler_tb; do
  xvlog "../../tb/${top}.v"
  xelab "$top" -s "${top}_sim"
  xsim "${top}_sim" -runall | tee "../${top}-output.txt"

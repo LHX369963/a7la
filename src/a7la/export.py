@@ -4,7 +4,7 @@ import csv, struct, zipfile
 from pathlib import Path
 from .capture import Capture
 
-def _channels(c): return [i+1 for i in range(32) if c.channel_mask>>i&1]
+def _channels(c): return [i+1 for i in range(64) if c.channel_mask>>i&1]
 def csv_samples(capture:Capture,path):
     ch=_channels(capture)
     with Path(path).open('w',newline='') as f:
@@ -39,10 +39,12 @@ def sigrok(capture:Capture,path):
     ch=_channels(capture)
     metadata=['[global]','sigrok version=0.5.2','',
               '[device 1]','capturefile=logic-1',
-              f'samplerate={capture.sample_rate} Hz','unitsize=4',
+              f'samplerate={capture.sample_rate} Hz',
+              f'unitsize={8 if capture.channel_mask>0xffffffff else 4}',
               f'total probes={len(ch)}']
     for x in ch:metadata.append(f'probe{x}=CH{x}')
-    raw=b''.join(struct.pack('<I',s) for s in capture.samples)
+    sample_format='<Q' if capture.channel_mask>0xffffffff else '<I'
+    raw=b''.join(struct.pack(sample_format,s) for s in capture.samples)
     with zipfile.ZipFile(path,'w',zipfile.ZIP_DEFLATED) as archive:
         archive.writestr('version','2')
         archive.writestr('metadata','\n'.join(metadata)+'\n')

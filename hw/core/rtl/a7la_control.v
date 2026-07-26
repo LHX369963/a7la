@@ -15,7 +15,8 @@ module a7la_control #(
     parameter [63:0] DDR_BYTES = 64'd536870912,
     parameter [31:0] CAPABILITIES = 32'h00000003,
     parameter [31:0] MAX_CAPTURE_DEPTH = BRAM_WORDS,
-    parameter [31:0] CAPTURE_ALIGNMENT = 1
+    parameter [31:0] CAPTURE_ALIGNMENT = 1,
+    parameter integer CHANNELS = 32
 ) (
     input  wire        clk,
     input  wire        rst,
@@ -50,9 +51,9 @@ module a7la_control #(
     input  wire [31:0] status_flags,
     output reg  [31:0] cap_sample_rate,
     output reg  [31:0] cap_depth,
-    output reg  [31:0] cap_channel_mask,
-    output reg  [31:0] cap_trigger_value,
-    output reg  [31:0] cap_trigger_mask,
+    output reg  [63:0] cap_channel_mask,
+    output reg  [63:0] cap_trigger_value,
+    output reg  [63:0] cap_trigger_mask,
     output reg  [2:0]  cap_trigger_mode,
     output reg  [7:0]  cap_pretrigger_percent,
     output reg          cap_arm_pulse,
@@ -62,7 +63,7 @@ module a7la_control #(
     input  wire         cap_triggered,
     input  wire         cap_done,
     input  wire [31:0]  cap_sample_count,
-    input  wire [31:0]  cap_read_data,
+    input  wire [63:0]  cap_read_data,
     input  wire         cap_read_valid,
     input  wire [31:0]  stream_data,
     input  wire         stream_valid,
@@ -85,7 +86,7 @@ localparam [3:0] S_IDLE=0, S_RX=1, S_CHECK=2, S_APPLY=3,
 reg [3:0] state = S_IDLE;
 assign debug_state = state;
 
-reg [7:0] rx_mem [0:63];
+reg [7:0] rx_mem [0:79];
 reg [6:0] rx_index = 0;
 reg [15:0] expected_bytes = 0;
 reg [31:0] request_crc = 32'hffffffff;
@@ -112,12 +113,13 @@ reg [31:0] pwm_high [0:3];
 reg [1:0] selected_pwm = 0;
 reg [31:0] capture_id = 0;
 reg [63:0] read_offset = 0;
-reg [31:0] read_samples [0:63];
+reg [63:0] read_samples [0:63];
 reg [6:0] read_sample_pos=0,read_block_count=0;
-reg cap_encoding=0;
-reg [31:0] rle_values [0:63];
+reg [1:0] cap_encoding=0;
+reg [63:0] rle_values [0:63];
 reg [31:0] rle_counts [0:63];
-reg [31:0] rle_run_value=0,rle_run_length=0;
+reg [63:0] rle_run_value=0;
+reg [31:0] rle_run_length=0;
 reg [6:0] rle_scan_pos=0,rle_run_count=0,rle_encoded_runs=0;
 reg [31:0] stream_samples [0:335];
 reg [8:0] stream_fill=0;
@@ -188,6 +190,13 @@ function [31:0] mem_be32;
     input integer base;
     begin mem_be32 = {rx_mem[base],rx_mem[base+1],rx_mem[base+2],rx_mem[base+3]}; end
 endfunction
+function [63:0] mem_be64;
+    input integer base;
+    begin mem_be64 = {
+        rx_mem[base],rx_mem[base+1],rx_mem[base+2],rx_mem[base+3],
+        rx_mem[base+4],rx_mem[base+5],rx_mem[base+6],rx_mem[base+7]
+    }; end
+endfunction
 
 // INFO payload, 32 bytes:
 // model, protocol, firmware, channels, PWM channels, reserved, clock,
@@ -198,7 +207,7 @@ function [7:0] info_byte;
         case (n)
          0:info_byte=8'h41; 1:info_byte=8'h37; 2:info_byte=8'h4c; 3:info_byte=8'h41;
          4:info_byte=0; 5:info_byte=1; 6:info_byte=0; 7:info_byte=1;
-         8:info_byte=32; 9:info_byte=4; 10:info_byte=0; 11:info_byte=0;
+         8:info_byte=CHANNELS; 9:info_byte=4; 10:info_byte=0; 11:info_byte=0;
          12:info_byte=CLOCK_HZ[31:24]; 13:info_byte=CLOCK_HZ[23:16];
          14:info_byte=CLOCK_HZ[15:8]; 15:info_byte=CLOCK_HZ[7:0];
          16:info_byte=BRAM_WORDS[31:24]; 17:info_byte=BRAM_WORDS[23:16];
@@ -217,8 +226,9 @@ endfunction
 function [7:0] response_byte;
     input [10:0] n;
     reg [31:0] period_value, high_value;
-    reg [31:0] sample_value;
-    reg [31:0] run_value,run_length;
+    reg [63:0] sample_value;
+    reg [63:0] run_value;
+    reg [31:0] run_length;
     begin
         period_value = pwm_period[selected_pwm];
         high_value = pwm_high[selected_pwm];
@@ -273,10 +283,43 @@ function [7:0] response_byte;
                    default:response_byte=0;
                  endcase
              end else if (command==16'd34 || command==16'd35) begin
-                 sample_value=n>=60 ? read_samples[(n-60)>>2] : 32'd0;
-                 run_value=n>=60 ? rle_values[(n-60)>>3] : 32'd0;
+                 sample_value=cap_encoding==2 ?
+                     (n>=64 ? read_samples[(n-64)>>3] : 64'd0) :
+                     (n>=60 ? read_samples[(n-60)>>2] : 64'd0);
+                 run_value=n>=60 ? rle_values[(n-60)>>3] : 64'd0;
                  run_length=n>=60 ? rle_counts[(n-60)>>3] : 32'd0;
-                 case (n-32)
+                 if(cap_encoding==2)case (n-32)
+                   0:response_byte=capture_id[31:24];1:response_byte=capture_id[23:16];
+                   2:response_byte=capture_id[15:8];3:response_byte=capture_id[7:0];
+                   4:response_byte=read_offset[63:56];5:response_byte=read_offset[55:48];
+                   6:response_byte=read_offset[47:40];7:response_byte=read_offset[39:32];
+                   8:response_byte=read_offset[31:24];9:response_byte=read_offset[23:16];
+                  10:response_byte=read_offset[15:8];11:response_byte=read_offset[7:0];
+                  12:response_byte=cap_sample_rate[31:24];13:response_byte=cap_sample_rate[23:16];
+                  14:response_byte=cap_sample_rate[15:8];15:response_byte=cap_sample_rate[7:0];
+                  16:response_byte=cap_channel_mask[63:56];
+                  17:response_byte=cap_channel_mask[55:48];
+                  18:response_byte=cap_channel_mask[47:40];
+                  19:response_byte=cap_channel_mask[39:32];
+                  20:response_byte=cap_channel_mask[31:24];
+                  21:response_byte=cap_channel_mask[23:16];
+                  22:response_byte=cap_channel_mask[15:8];
+                  23:response_byte=cap_channel_mask[7:0];
+                  24:response_byte=8'd2;
+                  25,26,27:response_byte=0;
+                  28,29,30:response_byte=0;
+                  31:response_byte={1'b0,read_block_count};
+                  default:case((n-64)&7)
+                    0:response_byte=sample_value[7:0];
+                    1:response_byte=sample_value[15:8];
+                    2:response_byte=sample_value[23:16];
+                    3:response_byte=sample_value[31:24];
+                    4:response_byte=sample_value[39:32];
+                    5:response_byte=sample_value[47:40];
+                    6:response_byte=sample_value[55:48];
+                    default:response_byte=sample_value[63:56];
+                  endcase
+                 endcase else case (n-32)
                    0:response_byte=capture_id[31:24];1:response_byte=capture_id[23:16];
                    2:response_byte=capture_id[15:8];3:response_byte=capture_id[7:0];
                    4:response_byte=read_offset[63:56];5:response_byte=read_offset[55:48];
@@ -287,7 +330,7 @@ function [7:0] response_byte;
                   14:response_byte=cap_sample_rate[15:8];15:response_byte=cap_sample_rate[7:0];
                   16:response_byte=cap_channel_mask[31:24];17:response_byte=cap_channel_mask[23:16];
                   18:response_byte=cap_channel_mask[15:8];19:response_byte=cap_channel_mask[7:0];
-                  20:response_byte={7'd0,cap_encoding};
+                  20:response_byte={6'd0,cap_encoding};
                   21,22,23:response_byte=0;
                   24,25,26:response_byte=0;
                   27:response_byte={1'b0,read_block_count};
@@ -297,7 +340,7 @@ function [7:0] response_byte;
                       1:response_byte=sample_value[15:8];
                       2:response_byte=sample_value[23:16];
                       default:response_byte=sample_value[31:24];
-                    endcase
+	         endcase
                   end else begin
                     case((n-60)&7)
                       0:response_byte=run_value[7:0];
@@ -590,7 +633,8 @@ always @(posedge clk) begin
         pwm_enable_reg <= 0;
         cap_sample_rate <= 32'd100000000;
         cap_depth <= BRAM_WORDS;
-        cap_channel_mask <= 32'hffffffff;
+        cap_channel_mask <= CHANNELS==64 ?
+                            64'hffffffffffffffff : 64'h00000000ffffffff;
         cap_trigger_value <= 0;
         cap_trigger_mask <= 0;
         cap_trigger_mode <= 0;
@@ -629,7 +673,7 @@ always @(posedge clk) begin
           rx_index <= 0;
           request_crc <= 32'hffffffff;
           state <= (rx_dest_port==16'd47000 && rx_udp_length>=16'd40 &&
-                    rx_udp_length<=16'd72) ? S_RX :
+                    rx_udp_length<=16'd80) ? S_RX :
                     (rx_udp_length==16'd8 ? S_DROP : S_DRAIN);
       end else if(stream_full_ready[stream_send_buffer])begin
           tx_is_stream<=1;
@@ -649,10 +693,10 @@ always @(posedge clk) begin
           state<=S_CRC;
       end
       S_RX: if (rx_valid && rx_ready) begin
-          if (rx_index<64) rx_mem[rx_index] <= rx_data;
+          if (rx_index<80) rx_mem[rx_index] <= rx_data;
           request_crc <= rx_crc_next;
           if (rx_last) state <= rx_user ? S_DROP : S_CHECK;
-          else if (rx_index==63) state <= S_DROP;
+          else if (rx_index==79) state <= S_DROP;
           else rx_index <= rx_index+1'b1;
       end
       S_CHECK: begin
@@ -718,7 +762,7 @@ always @(posedge clk) begin
                 if (mem_be32(20)!=1 || rx_mem[32]>3) response_status<=16'd2;
                 else begin selected_pwm<=rx_mem[32][1:0]; response_payload_len<=12; end
             end
-            16'd32: begin
+	            16'd32: begin
                 if (mem_be32(20)!=24 || !supported_rate(mem_be32(32)) ||
                     mem_be32(36)==0 || mem_be32(36)>MAX_CAPTURE_DEPTH ||
                     (mem_be32(36)&(CAPTURE_ALIGNMENT-1))!=0 ||
@@ -728,14 +772,33 @@ always @(posedge clk) begin
                 else if(!duplicate_request)begin
                     cap_sample_rate<=mem_be32(32);
                     cap_depth<=mem_be32(36);
-                    cap_channel_mask<=mem_be32(40);
-                    cap_trigger_value<=mem_be32(44);
-                    cap_trigger_mask<=mem_be32(48);
+	                    cap_channel_mask<={32'd0,mem_be32(40)};
+	                    cap_trigger_value<={32'd0,mem_be32(44)};
+	                    cap_trigger_mask<={32'd0,mem_be32(48)};
                     cap_trigger_mode<=rx_mem[52][2:0];
                     cap_pretrigger_percent<=rx_mem[53];
-                    cap_encoding<=rx_mem[54][0];
-                end
-            end
+	                    cap_encoding<=rx_mem[54][0];
+	                end
+	            end
+	            16'd36: begin
+	                if (CHANNELS!=64 || mem_be32(20)!=36 ||
+	                    !supported_rate(mem_be32(32)) ||
+	                    mem_be32(36)==0 || mem_be32(36)>MAX_CAPTURE_DEPTH ||
+	                    (mem_be32(36)&(CAPTURE_ALIGNMENT-1))!=0 ||
+	                    rx_mem[64]>6 || rx_mem[65]>100 ||
+	                    rx_mem[66]!=2 || rx_mem[67]!=0)
+	                    response_status<=16'd2;
+	                else if(!duplicate_request)begin
+	                    cap_sample_rate<=mem_be32(32);
+	                    cap_depth<=mem_be32(36);
+	                    cap_channel_mask<=mem_be64(40);
+	                    cap_trigger_value<=mem_be64(48);
+	                    cap_trigger_mask<=mem_be64(56);
+	                    cap_trigger_mode<=rx_mem[64][2:0];
+	                    cap_pretrigger_percent<=rx_mem[65];
+	                    cap_encoding<=2;
+	                end
+	            end
             16'd33: begin
                 if (mem_be32(20)!=0) response_status<=16'd2;
                 else begin
@@ -766,7 +829,7 @@ always @(posedge clk) begin
             end
             16'd40: begin
                 if(mem_be32(20)!=0 || cap_sample_rate>32'd20000000 ||
-                   cap_encoding!=0 ||
+	                   cap_encoding!=0 || cap_channel_mask[63:32]!=0 ||
                    ((stream_active||stream_draining)&&!duplicate_request))
                     response_status<=16'd2;
                 else begin
@@ -805,12 +868,13 @@ always @(posedge clk) begin
       S_WAIT_READ: if(cap_read_valid)begin
           read_samples[read_sample_pos]<=cap_read_data;
           if(read_sample_pos+1>=read_block_count)begin
-              if(cap_encoding)begin
+	              if(cap_encoding==1)begin
                   rle_scan_pos<=0;rle_run_count<=0;
                   rle_run_length<=0;state<=S_RLE;
-              end else begin
-                  response_payload_len<=16'd28+
-                                        ({9'd0,read_block_count}<<2);
+	              end else begin
+	                  response_payload_len<=cap_encoding==2 ?
+	                      16'd32+({9'd0,read_block_count}<<3) :
+	                      16'd28+({9'd0,read_block_count}<<2);
                   crc_index<=0;
                   crc_work<=32'hffffffff;
                   response_crc<=0;
